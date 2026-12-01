@@ -49,6 +49,8 @@ export interface Order {
   token: string;
   tokenSymbol: string;
   protocol: string;
+  /** create_order가 돌려준 결제 페이지 주소 (HSP 게이트웨이의 위치) */
+  paymentUrl?: string;
 }
 
 const X402 = "https://www.x402.org/";
@@ -137,6 +139,7 @@ export async function createOrder(
     token: token.address,
     tokenSymbol: token.symbol,
     protocol: token.payment_protocol,
+    paymentUrl: typeof res.payment_url === "string" ? res.payment_url : undefined,
   };
   log(actor, "hsp.create_order", `[HSP ${hsp.mode}] 주문 생성 ${usd} USD, flow_id ${order.flowId}`, {
     hsp: hsp.mode,
@@ -318,19 +321,31 @@ export class WaitTimeout extends Error {
   }
 }
 
+export type FinalitySource = "hsp" | "hsp-gateway" | "onchain" | "hsp-gateway+onchain";
+
 export interface FinalizedPayment {
   status: string;
-  /** HSP가 마지막으로 준 정상 응답 */
+  /**
+   * 확정을 확인한 HSP 응답. query_payment의 응답이거나,
+   * 대체 경로(gateway)일 때는 query_payment의 마지막 정상 응답에 게이트웨이의 결제 기록을 넣은 것.
+   */
   response: Json;
   ref: PaymentRef;
   elapsedMs: number;
-  /** 확정을 무엇으로 확인했는가. 기본은 HSP의 payment-finalized. onchain은 대체 경로 */
-  finalitySource: "hsp" | "onchain";
-  /** 대체 경로일 때: 체인에서 확인한 내용 */
-  onchain?: { txHash: string; blockNumber: bigint; finalizedBlock: bigint; transferredRaw: bigint; lastHspStatus: string; hspError: string };
+  /**
+   * 확정을 무엇으로 확인했는가.
+   * hsp: MCP query_payment의 payment-finalized (기본)
+   * hsp-gateway: HSP 게이트웨이의 결제 상태 API의 payment-finalized (대체 경로)
+   * onchain: 결제 체인에서 직접 확인 (대체 경로)
+   */
+  finalitySource: FinalitySource;
+  /** 대체 경로일 때: query_payment가 마지막으로 준 상태와 그 뒤의 오류 */
+  mcp?: { lastStatus: string; error: string };
+  /** 대체 경로(onchain)일 때: 체인에서 확인한 내용 */
+  onchain?: { txHash: string; blockNumber: bigint; finalizedBlock: bigint; transferredRaw: bigint };
 }
 
-/** HSP가 블록 포함 뒤에 조회 오류를 낸다. 확정 여부를 HSP로는 알 수 없다. */
+/** HSP의 MCP 조회 도구가 블록 포함 뒤에 오류를 낸다. 확정 여부를 그 도구로는 알 수 없다. */
 export class HspQueryUnavailable extends Error {
   constructor(
     readonly flowId: string,
@@ -339,10 +354,10 @@ export class HspQueryUnavailable extends Error {
     readonly hspError: string,
   ) {
     super(
-      `HSP가 ${lastStatus} 이후 조회 오류를 냅니다 (${hspError}). flow_id ${flowId}` +
+      `HSP의 query_payment가 ${lastStatus} 이후 조회 오류를 냅니다 (${hspError}). flow_id ${flowId}` +
         (txHash ? `, 거래 ${txHash}` : "") +
-        `. HSP에서 payment-finalized를 확인하지 못했으므로 장부에 기록하지 않습니다. ` +
-        `체인에서 직접 확정을 확인하려면 HSP_FINALITY_FALLBACK=onchain 으로 실행하세요.`,
+        `. payment-finalized를 확인하지 못했으므로 장부에 기록하지 않습니다. ` +
+        `HSP 게이트웨이의 결제 상태나 체인에서 확정을 확인하려면 HSP_FINALITY_FALLBACK=gateway,onchain 으로 실행하세요 (README 참고).`,
     );
     this.name = "HspQueryUnavailable";
   }
@@ -359,22 +374,52 @@ export function paymentTxOf(response: Json | undefined): string | undefined {
 
 const isPaymentInvalid = (e: unknown): e is HspError => e instanceof HspError && (e.code === 30001 || /payment invalid/i.test(e.message));
 const ON_CHAIN_STATUSES = ["payment-included", "payment-safe"];
+const FAILED_STATUS = /fail|reject|cancel|expire/i;
 
-export interface OnchainFallback {
-  verifier: ChainVerifier;
-  token: string;
-  payer: string;
-  payTo: string;
-  /** 이 수량 이상이 옮겨졌어야 한다 */
-  minRaw: bigint;
+/** 확정 대기 중에 본 것. 여러 번 나눠 기다릴 때 이어받는다 */
+export interface WaitState {
+  /** query_payment가 마지막으로 준 상태 */
+  last: string;
+  /** query_payment의 마지막 정상 응답 */
+  lastGood?: Json;
+  lastGateway?: string;
+  fallbackAnnounced?: boolean;
+}
+
+/** flow_id로 HSP 게이트웨이의 결제 기록을 읽는다 (HSP 결제 페이지가 쓰는 결제 상태 API) */
+export type GatewayPaymentFetcher = (flowId: string) => Promise<Json>;
+
+/**
+ * create_order가 돌려준 payment_url의 주소에서 결제 상태 API를 부르는 함수를 만든다.
+ * GET {origin}/api/v1/payment/flow/{flow_id} -> { code, msg, data }
+ */
+export function gatewayPaymentFetcher(paymentUrl: string): GatewayPaymentFetcher {
+  const origin = new URL(paymentUrl).origin;
+  return async (flowId) => {
+    const url = `${origin}/api/v1/payment/flow/${encodeURIComponent(flowId)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    const body = (await res.json()) as { code?: number; msg?: string; data?: Json };
+    if (!res.ok || body.code !== 0 || !body.data) {
+      throw new HspError(`HSP 게이트웨이 결제 상태 조회 실패 (${url}): HTTP ${res.status}, code ${body.code}, ${body.msg}`, "gateway.payment_flow", body.code, body);
+    }
+    return body.data;
+  };
+}
+
+/**
+ * 대체 경로. HSP의 query_payment가 payment-included/safe를 알려 준 뒤 조회 오류(30001)를 낼 때만 쓴다.
+ * 준 항목은 모두 통과해야 확정으로 본다.
+ */
+export interface FinalityFallback {
+  /** HSP 게이트웨이의 결제 상태 API에서 payment-finalized를 확인한다 */
+  gateway?: GatewayPaymentFetcher;
+  /** 결제 체인에서 거래의 성공, 전송, 확정을 직접 확인한다 */
+  chain?: { verifier: ChainVerifier; token: string; payer: string; payTo: string; minRaw: bigint };
 }
 
 /**
  * query_payment를 주기적으로 조회한다 (live 15초). payment-finalized일 때만 돌아온다.
  * payment-safe는 확정이 아니다.
- *
- * onchain을 주면 대체 경로가 켜진다: HSP가 payment-included/safe를 알려 준 뒤 조회 오류(30001)를 낼 때,
- * HSP가 알려 준 거래를 결제 체인에서 직접 검증하고 그 블록이 확정되면 돌아온다.
  */
 export async function waitFinalized(
   hsp: HspClient,
@@ -385,16 +430,19 @@ export async function waitFinalized(
     actor: string;
     intervalMs?: number;
     timeoutMs?: number;
-    onchain?: OnchainFallback;
+    fallback?: FinalityFallback;
+    /** 이 주문의 payment_request_id. 게이트웨이 기록이 이 주문의 것인지 확인하는 데 쓴다 */
+    paymentRequestId?: string;
+    /** 여러 번 나눠 기다릴 때 앞선 호출에서 본 상태를 이어받는다 (같은 객체를 다시 넘긴다) */
+    state?: WaitState;
   },
 ): Promise<FinalizedPayment> {
   const interval = p.intervalMs ?? (hsp.mode === "live" ? 15_000 : Number(process.env.MOCK_HSP_POLL_MS ?? 150));
   const timeout = p.timeoutMs ?? (hsp.mode === "live" ? 20 * 60_000 : 60_000);
   const start = Date.now();
   const tag = `[HSP ${hsp.mode}]`;
-  let last = "";
-  let lastGood: Json | undefined;
-  let fallbackAnnounced = false;
+  const fb = p.fallback && (p.fallback.gateway || p.fallback.chain) ? p.fallback : undefined;
+  const st = p.state ?? { last: "" };
   for (;;) {
     let res: Json | undefined;
     try {
@@ -405,52 +453,101 @@ export async function waitFinalized(
         }),
       );
     } catch (e) {
-      // 블록에 포함된 뒤에 나는 조회 오류만 따로 다룬다. 그 밖의 오류는 그대로 올린다.
-      if (!isPaymentInvalid(e) || !lastGood || !ON_CHAIN_STATUSES.includes(last)) throw e;
-      const txHash = paymentTxOf(lastGood);
-      if (!p.onchain || !txHash) throw new HspQueryUnavailable(p.flowId, last, txHash, e.message);
+      // "payment invalid"(30001) 조회 오류만 따로 다룬다. 그 밖의 오류는 그대로 올린다.
+      if (!isPaymentInvalid(e)) throw e;
+      const knownTx = paymentTxOf(st.lastGood);
+      const sawOnChain = ON_CHAIN_STATUSES.includes(st.last);
+      // 대체 경로가 없으면: 블록 포함 뒤의 오류는 알기 쉽게 설명하고 멈춘다
+      if (!fb) throw sawOnChain ? new HspQueryUnavailable(p.flowId, st.last, knownTx, e.message) : e;
+      // 체인만으로 확인하려면 HSP가 알려 준 거래 해시가 있어야 한다
+      if (!fb.gateway && !(sawOnChain && knownTx)) throw sawOnChain ? new HspQueryUnavailable(p.flowId, st.last, knownTx, e.message) : e;
 
-      if (!fallbackAnnounced) {
-        p.log(p.actor, "hsp.query_payment.error", `${tag} 조회 오류 (${e.message}). 마지막 상태는 ${last}. 거래 ${txHash}의 확정을 체인에서 직접 확인합니다`, {
+      if (!st.fallbackAnnounced) {
+        const how = [fb.gateway && "HSP 게이트웨이의 결제 상태", fb.chain && "결제 체인"].filter(Boolean).join("와 ");
+        p.log(p.actor, "hsp.query_payment.error", `${tag} query_payment 조회 오류 (${e.message}). 마지막으로 본 상태는 ${st.last || "없음"}. ${how}에서 확정을 확인합니다`, {
           hsp: hsp.mode,
           flow_id: p.flowId,
-          last_status: last,
+          last_status: st.last || null,
           hsp_error: e.message,
-          tx: txHash,
-          finality_source: "onchain",
+          tx: knownTx ?? null,
         });
-        fallbackAnnounced = true;
+        st.fallbackAnnounced = true;
       }
-      const c = await p.onchain.verifier.check({ txHash, token: p.onchain.token, from: p.onchain.payer, to: p.onchain.payTo });
-      if (!c.success) throw new PaymentFailed(p.flowId, "체인에서 거래 실패");
-      if (c.transferredRaw < p.onchain.minRaw) {
-        throw new Error(`체인 확인 실패: 거래 ${txHash}에서 옮겨진 수량 ${c.transferredRaw}이 필요한 수량 ${p.onchain.minRaw}보다 적습니다.`);
+
+      // 1) HSP 게이트웨이의 결제 기록
+      let txHash = knownTx;
+      let gatewayRecord: Json | undefined;
+      if (fb.gateway) {
+        const rec = await fb.gateway(p.flowId);
+        const status = String(pick("gateway.payment_flow", rec, "status"));
+        if (status !== st.lastGateway) {
+          p.log(p.actor, "hsp.gateway_status", `${tag} 게이트웨이의 결제 상태 ${status}` + (rec.status_reason ? ` (${String(rec.status_reason)})` : ""), {
+            hsp: hsp.mode,
+            flow_id: p.flowId,
+            status,
+            response: rec,
+          });
+          st.lastGateway = status;
+        }
+        // 이 주문의 기록이 맞는지 확인한다
+        const wantReq = p.paymentRequestId ?? (st.lastGood?.payment_request_id as string | undefined);
+        if (wantReq && rec.payment_request_id && rec.payment_request_id !== wantReq) {
+          throw new Error(`게이트웨이의 payment_request_id(${String(rec.payment_request_id)})가 주문(${wantReq})과 다릅니다.`);
+        }
+        if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
+        if (status === FINAL_STATUS) {
+          if (typeof rec.tx_signature !== "string" || !rec.tx_signature) throw new Error("게이트웨이의 확정 기록에 거래 해시가 없습니다.");
+          if (knownTx && !sameAddr(rec.tx_signature, knownTx)) {
+            throw new Error(`게이트웨이의 거래 해시(${rec.tx_signature})가 query_payment가 알려 준 것(${knownTx})과 다릅니다.`);
+          }
+          gatewayRecord = rec;
+          txHash = rec.tx_signature;
+        }
       }
-      if (c.finalized) {
-        p.log(p.actor, "chain.finalized", `체인에서 확정 확인: 거래 블록 ${c.blockNumber} ≤ 확정 블록 ${c.finalizedBlock}, ${formatUsdc(c.transferredRaw)} 전송 확인 (HSP의 마지막 상태는 ${last})`, {
-          hsp: hsp.mode,
-          flow_id: p.flowId,
-          tx: txHash,
-          block: c.blockNumber,
-          finalized_block: c.finalizedBlock,
-          transferred_raw: c.transferredRaw,
-          finality_source: "onchain",
-        });
+
+      // 2) 결제 체인
+      let chain: FinalizedPayment["onchain"];
+      if (fb.chain && txHash && (!fb.gateway || gatewayRecord)) {
+        const c = await fb.chain.verifier.check({ txHash, token: fb.chain.token, from: fb.chain.payer, to: fb.chain.payTo });
+        if (!c.success) throw new PaymentFailed(p.flowId, "체인에서 거래 실패");
+        if (c.transferredRaw < fb.chain.minRaw) {
+          throw new Error(`체인 확인 실패: 거래 ${txHash}에서 옮겨진 수량 ${c.transferredRaw}이 필요한 수량 ${fb.chain.minRaw}보다 적습니다.`);
+        }
+        if (c.finalized) {
+          chain = { txHash, blockNumber: c.blockNumber, finalizedBlock: c.finalizedBlock, transferredRaw: c.transferredRaw };
+          p.log(p.actor, "chain.finalized", `체인에서 확정 확인: 거래 블록 ${c.blockNumber} ≤ 확정 블록 ${c.finalizedBlock}, ${formatUsdc(c.transferredRaw)} 전송 확인`, {
+            hsp: hsp.mode,
+            flow_id: p.flowId,
+            tx: txHash,
+            block: c.blockNumber,
+            finalized_block: c.finalizedBlock,
+            transferred_raw: c.transferredRaw,
+          });
+        }
+      }
+
+      const gatewayOk = !fb.gateway || gatewayRecord !== undefined;
+      const chainOk = !fb.chain || chain !== undefined;
+      if (gatewayOk && chainOk) {
+        const finalitySource: FinalitySource = fb.gateway && fb.chain ? "hsp-gateway+onchain" : fb.gateway ? "hsp-gateway" : "onchain";
+        const base: Json = st.lastGood ?? { flow_id: p.flowId, payment_request_id: p.paymentRequestId };
         return {
           status: FINAL_STATUS,
-          response: lastGood,
+          // 게이트웨이 기록이 있으면 그것이 HSP의 최신 결제 기록이다. 없으면 query_payment의 마지막 정상 응답을 그대로 둔다.
+          response: gatewayRecord ? { ...base, status: gatewayRecord.status, payment: gatewayRecord } : base,
           ref: paymentRefOf(hsp.mode, p.flowId),
           elapsedMs: Date.now() - start,
-          finalitySource: "onchain",
-          onchain: { txHash, blockNumber: c.blockNumber, finalizedBlock: c.finalizedBlock, transferredRaw: c.transferredRaw, lastHspStatus: last, hspError: e.message },
+          finalitySource,
+          mcp: { lastStatus: st.last || "조회 못 함", error: e.message },
+          onchain: chain,
         };
       }
     }
 
     if (res) {
       const status = String(pick("query_payment", res, "status"));
-      lastGood = res;
-      if (status !== last) {
+      st.lastGood = res;
+      if (status !== st.last) {
         p.log(p.actor, "hsp.query_payment", `${tag} 결제 상태 ${status}`, {
           hsp: hsp.mode,
           flow_id: p.flowId,
@@ -458,14 +555,14 @@ export async function waitFinalized(
           // 실제 응답을 그대로 남긴다 (거래 해시 등)
           response: res,
         });
-        last = status;
+        st.last = status;
       }
       if (status === FINAL_STATUS) {
         return { status, response: res, ref: paymentRefOf(hsp.mode, p.flowId), elapsedMs: Date.now() - start, finalitySource: "hsp" };
       }
-      if (/fail|reject|cancel|expire/i.test(status)) throw new PaymentFailed(p.flowId, status);
+      if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
     }
-    if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, last);
+    if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, st.last || st.lastGateway || "확인 중");
     await new Promise((r) => setTimeout(r, interval));
   }
 }

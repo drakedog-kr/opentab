@@ -1,9 +1,9 @@
 /**
  * 결제 체인에서 거래의 확정 여부를 직접 확인한다 (대체 경로).
  *
- * 기본 동작은 HSP의 payment-finalized만 인정하는 것이다.
- * HSP가 payment-included/safe까지 알려 준 뒤 조회 오류를 낼 때에 한해,
- * HSP_FINALITY_FALLBACK=onchain 이면 HSP가 알려 준 거래 해시를 체인에서 검증한다.
+ * 기본 동작은 HSP query_payment의 payment-finalized만 인정하는 것이다.
+ * query_payment가 payment-included/safe까지 알려 준 뒤 조회 오류를 낼 때에 한해,
+ * HSP_FINALITY_FALLBACK에 onchain이 있으면 HSP가 알려 준 거래 해시를 체인에서 검증한다.
  */
 import { createPublicClient, http, parseEventLogs, erc20Abi, type Address, type Hex } from "viem";
 
@@ -34,8 +34,18 @@ export function paymentRpcUrl(chainId: number): string {
   return url;
 }
 
-export function finalityFallbackEnabled(): boolean {
-  return process.env.HSP_FINALITY_FALLBACK === "onchain";
+/**
+ * HSP_FINALITY_FALLBACK: 비워 두면 대체 경로 없음.
+ * "gateway" = HSP 게이트웨이의 결제 상태, "onchain" = 결제 체인 직접 확인. 쉼표로 둘 다 줄 수 있다.
+ */
+export function finalityFallbackConfig(): { gateway: boolean; onchain: boolean } {
+  const parts = (process.env.HSP_FINALITY_FALLBACK ?? "")
+    .split(",")
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  const unknown = parts.filter((x) => x !== "gateway" && x !== "onchain");
+  if (unknown.length) throw new Error(`HSP_FINALITY_FALLBACK에 모르는 값: ${unknown.join(", ")} (gateway, onchain만 가능)`);
+  return { gateway: parts.includes("gateway"), onchain: parts.includes("onchain") };
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

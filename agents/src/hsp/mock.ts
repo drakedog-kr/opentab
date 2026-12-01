@@ -197,7 +197,12 @@ export class MockHspClient extends BaseHspClient {
           createdAt: this.now(),
         };
         this.flows.set(f.flowId, f);
-        return { flow_id: f.flowId, payment_request_id: f.paymentRequestId, status: "order-created" };
+        return {
+          flow_id: f.flowId,
+          merchant_name: f.merchantName,
+          payment_request_id: f.paymentRequestId,
+          payment_url: `https://mock.invalid/checkout/${f.flowId}`,
+        };
       }
 
       case "get_order": {
@@ -330,6 +335,11 @@ export class MockHspClient extends BaseHspClient {
     const steps = Math.floor((this.now() - f.submittedAt) / this.stepMs);
     if (f.fail && steps >= 1) return "payment-failed";
     return PAYMENT_STATUS_ORDER[Math.min(steps, PAYMENT_STATUS_ORDER.length - 1)];
+  }
+
+  /** 테스트용: 제출된 결제의 (모의) 거래 해시 */
+  txHashOf(flowId: string): string | undefined {
+    return this.flows.get(flowId)?.txHash;
   }
 
   /** 테스트용: 서명이 실제로 payer의 것인지 확인한다 */

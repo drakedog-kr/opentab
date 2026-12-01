@@ -24,7 +24,7 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 실제 HSP 연결 (`npm run hsp:check`) | 접속 확인. 도구 8개와 입력 스키마, `get_chain_config`를 조회함 (2026-12-01) |
 | 실제 HSP 주문 생성과 결제 준비 (`npm run hsp:probe`) | 실제 서버로 확인 (2026-12-01). 서명할 데이터의 수취·지불 주소, 금액, 토큰, 체인 검증 통과 |
 | 실제 HSP 결제 (서명, 제출) | 점검용 1건 성공 (2026-12-01). Sepolia에서 거래 확정 확인 |
-| HSP에서 `payment-finalized` 확인 | **미확인.** 체인에서 확정된 시점부터 HSP 조회가 `gateway code 30001: payment invalid`를 돌려줌. 원인 확인 중 |
+| HSP에서 `payment-finalized` 확인 | HSP 게이트웨이의 결제 기록에서는 확인됨. MCP 도구 `query_payment`로는 확인 불가 (완료된 주문을 조회하면 30001 오류, 아래 설명) |
 | HSK 테스트넷 배포 | 리허설용 배포 완료 (기록은 모의 HSP 결제). 실제 HSP 실행용은 새로 배포할 예정 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
@@ -179,21 +179,40 @@ npm run hsp:probe -- --pay
 | 낸 금액 | 1.000101 USDC (1 USD, HSP 환율 0.9999) |
 | HSP 상태 | 제출 직후 `payment-submitted`, 27초 뒤 `payment-included`, 약 3분 9초 뒤 `payment-safe` |
 
-Sepolia에서 이 거래가 성공했고 확정(finalized)된 것을 직접 확인했다. 그런데 HSP에서는 `payment-finalized`를 보지 못했다. 체인에서 확정된 시점(제출 후 약 18분)부터 이 주문에 대한 `query_payment`와 `get_order`가 `gateway code 30001: payment invalid` 오류를 돌려준다. 결제하지 않은 다른 주문은 정상 조회된다. 원인은 아직 모른다.
+Sepolia에서 이 거래가 성공했고 확정(finalized)된 것을 직접 확인했다.
+
+### 확정된 결제를 `query_payment`로 조회하면 30001이 나온다
+
+결제가 확정된 바로 그 시각(`completed_at` 17:57:47+08:00)부터, 이 주문에 대한 MCP 도구 `query_payment`와 `get_order`가 `gateway code 30001: payment invalid`를 돌려준다. 조건을 바꿔 가며 조회해서 확인한 내용이다.
+
+| 조회 | 결과 |
+| --- | --- |
+| 없는 flow_id | `gateway status 404: code 10003: payment not found` (30001이 아님) |
+| 결제 안 한 주문, 틀린 팀 이름 | 오류 없음. `attribution_verified: false` |
+| 결제 안 한 주문, 맞는 팀 이름 | 정상 (`payment-required`) |
+| 확정된 주문 (팀 이름이 맞든 틀리든, flow_id로든 payment_request_id로든) | `gateway code 30001: payment invalid` |
+
+HSP 게이트웨이를 직접 보면 원인이 드러난다. `create_order`가 돌려준 `payment_url`의 결제 페이지가 쓰는 두 API의 응답이 갈린다.
+
+| 게이트웨이 API | 확정된 주문의 응답 |
+| --- | --- |
+| `GET /api/v1/payment/flow/{flow_id}` (결제 기록) | 정상. `status: payment-finalized`, `status_reason: Block finalized` |
+| `GET /api/v1/payment/cart-mandate/flow/{flow_id}` (주문 내용) | `{"code":30001,"msg":"payment invalid"}` |
+
+즉 HSP는 이 결제를 `payment-finalized`로 정상 처리했다. 다만 한 번 결제가 끝난 주문은 주문 내용 API가 30001을 돌려주고, MCP의 `query_payment`와 `get_order`가 그 오류를 그대로 내보내는 것으로 보인다. 팀 이름이나 우리 주문 형식과는 무관하다. (30001의 뜻은 문서에 없다. 결제 페이지의 코드는 이 코드를 "Payment authorization invalid"로 표시한다.)
 
 ### 결제 확정을 확인하는 방법
 
-기본 동작은 브리프대로다. 판매자는 HSP가 `payment-finalized`를 돌려줄 때만 장부에 기록한다. 위 오류가 나면 "HSP에서 확정을 확인하지 못했다"고 알리고 멈춘다.
+기본 동작은 브리프대로다. 판매자는 MCP 도구 `query_payment`가 `payment-finalized`를 돌려줄 때만 장부에 기록한다. 위 오류가 나면 "확정을 확인하지 못했다"고 알리고 멈춘다. 위 현상 때문에 지금의 HSP 테스트 서버에서는 기본 동작으로 실제 결제를 기록할 수 없다.
 
-대체 경로는 기본으로 꺼져 있다. `.env`에 `HSP_FINALITY_FALLBACK=onchain`을 넣으면, HSP가 `payment-included`나 `payment-safe`까지 알려 준 뒤 조회 오류(30001)를 내는 경우에 한해 판매자가 결제 체인에서 직접 확인한다.
+대체 경로는 기본으로 꺼져 있고 `.env`의 `HSP_FINALITY_FALLBACK`으로 켠다. `query_payment`가 30001을 낼 때만 쓰인다. 값은 쉼표로 둘 다 줄 수 있고, 준 항목은 모두 통과해야 기록한다.
 
-- HSP가 알려 준 거래 해시의 거래가 성공했는가
-- 그 거래에서 결제 토큰이 구매자 주소에서 판매자 주소로 주문 금액만큼 옮겨졌는가
-- 그 거래가 든 블록이 체인의 확정(finalized) 블록 이하인가
+- `gateway`: HSP 게이트웨이의 결제 기록(`GET /api/v1/payment/flow/{flow_id}`)에서 `payment-finalized`를 확인한다. HSP 자신의 상태이므로 "HSP가 확정이라고 할 때만 기록"이라는 원칙은 그대로다. 주문 번호와 거래 해시가 이 주문의 것인지 대조한다.
+- `onchain`: 결제 체인에서 직접 확인한다. 그 거래가 성공했는지, 결제 토큰이 구매자 주소에서 판매자 주소로 주문 금액만큼 옮겨졌는지, 그 블록이 체인의 확정(finalized) 블록 이하인지.
 
-셋 다 맞을 때만 기록한다. 이 경우 로그에는 `finality_source: "onchain"`과 HSP의 마지막 상태가 남고, 사람이 읽는 줄에도 "확정은 체인에서 직접 확인"이라고 적힌다. HSP의 응답을 `payment-finalized`로 바꿔 적지 않는다. HSP가 정상으로 돌아오면 대체 경로가 켜져 있어도 HSP의 `payment-finalized`를 쓴다.
+대체 경로로 기록하면 로그의 `finality_source`에 `hsp-gateway`, `onchain`, `hsp-gateway+onchain` 중 하나가 남고, `query_payment`가 마지막으로 준 상태와 오류도 함께 남는다. `query_payment`가 정상으로 돌아오면 대체 경로가 켜져 있어도 그 응답을 쓴다 (`finality_source: hsp`).
 
-위 점검용 결제 거래에 이 확인을 돌려 보면 성공, 1.000101 USDC 전송, 확정으로 나온다.
+위 점검용 결제에 돌려 본 결과: 기본은 30001로 멈추고, `gateway`와 `gateway,onchain`은 둘 다 확정을 확인하고 판매 측 검증(수취·지불 주소, 토큰, 주문 번호, 금액)을 통과했다.
 
 ### 데모 시나리오의 결제
 

@@ -15,11 +15,16 @@ import {
   SELLER_SHORTFALL_BPS,
   WaitTimeout,
   createOrder,
+  gatewayPaymentFetcher,
   verifySettlement,
   waitFinalized,
   type ChainVerifier,
+  type FinalityFallback,
+  type FinalitySource,
+  type GatewayPaymentFetcher,
   type HspClient,
   type Order,
+  type WaitState,
 } from "./hsp/index.js";
 import { post, serve, type Served } from "./http.js";
 import { IOU_STATUS_KO, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
@@ -44,10 +49,17 @@ export interface SellerConfig {
   /** 보증인 주소(소문자) -> 그 에이전트의 수신 주소(URL). 대납 청구에 쓴다 */
   directory?: Record<string, string>;
   /**
-   * 대체 경로: HSP가 블록 포함 뒤 조회 오류를 낼 때 결제 체인에서 확정을 직접 확인한다.
-   * 주지 않으면(기본) HSP의 payment-finalized만 인정한다.
+   * 대체 경로: HSP의 query_payment가 블록 포함 뒤 조회 오류를 낼 때 확정을 확인하는 방법.
+   * 주지 않으면(기본) query_payment의 payment-finalized만 인정한다.
    */
-  chainVerifier?: ChainVerifier;
+  finalityFallback?: {
+    /** HSP 게이트웨이의 결제 상태 API에서 payment-finalized를 확인한다 */
+    gateway?: boolean;
+    /** 결제 체인에서 직접 확인한다 */
+    chainVerifier?: ChainVerifier;
+    /** 테스트용: 게이트웨이 조회 함수를 바꿔 끼운다 */
+    gatewayFetcher?: GatewayPaymentFetcher;
+  };
 }
 
 export type OrderKind = "prepaid" | "repayment" | "guarantor_payment";
@@ -60,6 +72,7 @@ interface OrderRecord {
   iouId?: bigint;
   result?: SettleResult;
   settling?: Promise<SettleResult>;
+  waitState?: WaitState;
 }
 
 export interface Delivery {
@@ -107,8 +120,8 @@ export interface SettleResult {
   txHash?: string;
   paymentRef?: string;
   delivery?: Delivery;
-  /** 확정을 HSP 상태로 확인했는지, 체인에서 직접 확인했는지 */
-  finalitySource?: "hsp" | "onchain";
+  /** 확정을 무엇으로 확인했는가 (hsp = query_payment의 payment-finalized) */
+  finalitySource?: FinalitySource;
 }
 
 export interface SellerInfo {
@@ -346,6 +359,22 @@ export class SellerAgent {
     return rec.settling;
   }
 
+  /** 이 주문에 쓸 대체 경로. 설정이 없으면 undefined (기본: query_payment만 인정) */
+  private fallbackFor(rec: OrderRecord): FinalityFallback | undefined {
+    const cfg = this.cfg.finalityFallback;
+    if (!cfg) return undefined;
+    const { order } = rec;
+    const gateway = cfg.gatewayFetcher ?? (cfg.gateway && order.paymentUrl ? gatewayPaymentFetcher(order.paymentUrl) : undefined);
+    const chain = cfg.chainVerifier && {
+      verifier: cfg.chainVerifier,
+      token: order.token,
+      payer: rec.payer,
+      payTo: order.payTo,
+      minRaw: order.amountRaw - (order.amountRaw * SELLER_SHORTFALL_BPS) / 10_000n,
+    };
+    return gateway || chain ? { gateway, chain } : undefined;
+  }
+
   private async doSettle(rec: OrderRecord, waitMs: number): Promise<SettleResult> {
     const { order } = rec;
     let fin;
@@ -356,13 +385,10 @@ export class SellerAgent {
         log: this.log,
         actor: this.actor,
         timeoutMs: waitMs,
-        onchain: this.cfg.chainVerifier && {
-          verifier: this.cfg.chainVerifier,
-          token: order.token,
-          payer: rec.payer,
-          payTo: order.payTo,
-          minRaw: order.amountRaw - (order.amountRaw * SELLER_SHORTFALL_BPS) / 10_000n,
-        },
+        fallback: this.fallbackFor(rec),
+        paymentRequestId: order.paymentRequestId,
+        // 구매 측이 /settle을 여러 번 부른다. 앞선 호출에서 본 상태를 이어받는다
+        state: (rec.waitState ??= { last: "" }),
       });
     } catch (e) {
       if (e instanceof WaitTimeout) return { done: false, status: e.status };
@@ -389,10 +415,13 @@ export class SellerAgent {
     const settled = verifySettlement(fin.response, { order, payer: rec.payer });
 
     // 확정을 무엇으로 확인했는지 로그에 구분해 남긴다
-    const confirmed =
-      fin.finalitySource === "onchain"
-        ? `HSP는 ${fin.onchain!.lastHspStatus}까지 확인, 확정은 체인에서 직접 확인 (블록 ${fin.onchain!.blockNumber})`
-        : "결제 확정 확인";
+    const how: Record<string, string> = {
+      hsp: "결제 확정 확인",
+      "hsp-gateway": `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 HSP 게이트웨이의 결제 상태(payment-finalized)로 확인`,
+      onchain: `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 체인에서 직접 확인 (블록 ${fin.onchain?.blockNumber})`,
+      "hsp-gateway+onchain": `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 HSP 게이트웨이의 결제 상태(payment-finalized)와 체인(블록 ${fin.onchain?.blockNumber})에서 확인`,
+    };
+    const confirmed = how[fin.finalitySource]!;
     const tag = `[HSP ${this.hsp.mode}]`;
     let txHash: Hex;
     let delivery: Delivery | undefined;
@@ -407,7 +436,8 @@ export class SellerAgent {
       payment_tx: settled.txHash ?? null,
       network: order.network,
       finality_source: fin.finalitySource,
-      last_hsp_status: fin.onchain?.lastHspStatus ?? fin.status,
+      last_query_payment_status: fin.mcp?.lastStatus ?? fin.status,
+      query_payment_error: fin.mcp?.error ?? null,
     };
 
     if (rec.kind === "prepaid") {
