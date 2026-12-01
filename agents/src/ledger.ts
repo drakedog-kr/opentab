@@ -247,7 +247,16 @@ export class LedgerWriter {
     this.wallet = createWalletClient({ account, chain: ledger.chain, transport: http(ledger.rpcUrl) });
   }
 
-  private async sendTx(functionName: string, args: readonly unknown[]) {
+  /** 같은 지갑의 트랜잭션은 한 번에 하나씩 보낸다 (동시에 보내면 nonce가 겹친다) */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private sendTx(functionName: string, args: readonly unknown[]) {
+    const run = this.queue.then(() => this.sendTxNow(functionName, args));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async sendTxNow(functionName: string, args: readonly unknown[]) {
     // 먼저 시뮬레이션해서 revert 사유를 받는다
     const { request } = await this.ledger.pub.simulateContract({
       account: this.account,

@@ -45,6 +45,14 @@ export interface SellerRef {
   info: SellerInfo;
 }
 
+/** 제출은 끝났고 확정을 기다리는 결제 */
+export interface PendingPayment {
+  seller: SellerRef;
+  kind: OrderKind;
+  label: string;
+  flowId: string;
+}
+
 export interface GuarantorRef {
   address: string;
   url: string;
@@ -155,6 +163,16 @@ export class BuyerAgent {
   }
 
   private async pay(seller: SellerRef, kind: OrderKind, extra: { productId?: string; iouId?: string }): Promise<SettleResult> {
+    return this.finishPayment(await this.startPayment(seller, kind, extra));
+  }
+
+  /** 선불 결제를 제출까지만 한다. 확정은 finishPayment()로 기다린다 (여러 건을 함께 기다릴 때 쓴다). */
+  startPrepay(seller: SellerRef, productId: string): Promise<PendingPayment> {
+    return this.startPayment(seller, "prepaid", { productId });
+  }
+
+  /** 주문을 받고, 사람의 승인을 거쳐 서명하고 제출한다 */
+  private async startPayment(seller: SellerRef, kind: OrderKind, extra: { productId?: string; iouId?: string }): Promise<PendingPayment> {
     const label = kind === "prepaid" ? "선불" : kind === "repayment" ? "상환" : "보증 대납";
     const order = await post<OrderResponse>(`${seller.url}/orders`, { kind, payer: this.address, ...extra });
     const amount = BigInt(order.amountRaw);
@@ -179,16 +197,19 @@ export class BuyerAgent {
       log: this.log,
       actor: this.actor,
     });
+    return { seller, kind, label, flowId: order.flowId };
+  }
 
-    // 확정은 판매자가 직접 확인한다. 확정될 때까지 다시 묻는다.
+  /** 확정은 판매자가 직접 확인한다. 확정되어 장부에 기록될 때까지 다시 묻는다. */
+  async finishPayment(p: PendingPayment): Promise<SettleResult> {
     for (;;) {
-      const res = await post<SettleResult>(`${seller.url}/settle`, { flowId: order.flowId, waitMs: 30_000 });
+      const res = await post<SettleResult>(`${p.seller.url}/settle`, { flowId: p.flowId, waitMs: 30_000 });
       if (res.done) {
         this.log(
           this.actor,
           "buyer.pay_done",
-          `${label} 완료` + (res.delivery ? `. 상품 수령: ${res.delivery.title}` : ""),
-          { kind, flow_id: order.flowId, payment_ref: res.paymentRef, ledger_tx: res.txHash },
+          `${p.seller.info.name} 판매자에게 ${p.label} 완료` + (res.delivery ? `. 상품 수령: ${res.delivery.title}` : ""),
+          { kind: p.kind, flow_id: p.flowId, payment_ref: res.paymentRef, ledger_tx: res.txHash },
         );
         return res;
       }
