@@ -158,6 +158,7 @@ npm run hsp:probe -- --pay
 | 네트워크 | 주소 | 탐색기 |
 | --- | --- | --- |
 | HSK 테스트넷 (체인 ID 133), 리허설용 | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e |
+| HSK 테스트넷 (체인 ID 133), 실제 HSP 실행용 | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (하루 = 900초) | https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259 |
 | HSK 메인넷 (체인 ID 177) | 미배포 | https://hsk.blockscout.com |
 
 리허설용 장부는 하루를 60초로 배포했다 (배포 거래 `0x7ac8dd58cedc649f71559360cd3b7b5e5a53280295fe268a43b7f142ee53edcc`, 블록 36464778).
