@@ -9,7 +9,14 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["agents/src", "scripts"]
+  "include": [
+    "agents/src",
+    "scripts",
+    "web",
+    "vitest.config.ts"
+  ]
 }

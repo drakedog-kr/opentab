@@ -11,7 +11,9 @@
     "test:contracts": "cd contracts && forge test",
     "gen:abi": "cd contracts && forge build && cd .. && tsx scripts/gen-abi.ts",
     "hsp:check": "tsx scripts/hsp-check.ts",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "web": "tsx web/server.ts",
+    "seed": "tsx scripts/seed.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>외상 장부</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1b19; --muted: #6f6b63; --line: #e4e1d9;
+    --accent: #0f6e63; --accent-soft: #dcefec; --amber: #9a5b00; --amber-soft: #fbedd2;
+    --red: #a8321f; --red-soft: #f8dfd9; --blue: #2b4f9a; --blue-soft: #e0e8f8;
+    --track: #ebe8e0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9c988e; --line: #302f2b;
+      --accent: #5cc4b5; --accent-soft: #17332f; --amber: #e3b25a; --amber-soft: #3a2c10;
+      --red: #ef8a78; --red-soft: #3d1c16; --blue: #8fb0f0; --blue-soft: #1a2640;
+      --track: #2a2926;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 28px 24px 64px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap; margin-bottom: 28px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); margin-top: 2px; }
+  .meta { text-align: right; font-size: 13px; color: var(--muted); }
+  .meta a, td a, .ev a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .b-live { background: var(--accent-soft); color: var(--accent); }
+  .b-mock { background: var(--amber-soft); color: var(--amber); }
+  .b-none { background: var(--red-soft); color: var(--red); }
+  .b-unknown { background: var(--track); color: var(--muted); }
+  .b-credit { background: var(--blue-soft); color: var(--blue); }
+  h2 { font-size: 13px; text-transform: none; color: var(--muted); font-weight: 600; margin: 32px 0 10px; letter-spacing: 0.02em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
+  .card h3 { margin: 0; font-size: 18px; display: flex; align-items: baseline; gap: 10px; }
+  .card h3 span { font-weight: 400; color: var(--muted); }
+  .scores { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 16px 0 6px; }
+  .score .label { font-size: 12.5px; color: var(--muted); }
+  .score .num { font-size: 40px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .score.secondary .num { color: var(--muted); font-weight: 600; }
+  .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .5s ease; }
+  .score.secondary .bar i { background: var(--muted); }
+  .gap { font-size: 12.5px; color: var(--amber); background: var(--amber-soft); padding: 6px 10px; border-radius: 8px; margin-top: 10px; }
+  .stats { display: grid; grid-template-columns: repeat(5, auto); gap: 6px 18px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); justify-content: space-between; }
+  .stats div { font-size: 12.5px; color: var(--muted); }
+  .stats b { display: block; font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .stats b.bad { color: var(--red); }
+  .elig { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; display: grid; gap: 5px; }
+  .elig div { display: flex; gap: 10px; }
+  .elig .who { color: var(--muted); width: 3.6em; flex: none; }
+  .ok { color: var(--accent); font-weight: 600; }
+  .no { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  th { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .st-Open { color: var(--blue); } .st-Repaid, .st-GuarantorPaid { color: var(--accent); }
+  .st-Defaulted, .st-GuarantorDue, .st-GuarantorDefaulted { color: var(--red); }
+  .events { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .ev { display: grid; grid-template-columns: 76px 1fr auto; gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line); align-items: baseline; font-size: 14px; }
+  .ev:last-child { border-bottom: 0; }
+  .ev time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .ev .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; background: var(--muted); transform: translateY(-1px); }
+  .k-pay .dot { background: var(--accent); } .k-credit .dot { background: var(--blue); }
+  .k-warn .dot { background: var(--amber); } .k-bad .dot { background: var(--red); }
+  .empty { padding: 18px; color: var(--muted); text-align: center; }
+  .err { background: var(--red-soft); color: var(--red); padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; display: none; }
+  .legend { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+  @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(3, auto); } .meta { text-align: left; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>외상 장부</h1>
+      <div class="sub">AI 에이전트 사이의 후불 거래를 위한 공용 신용 기록</div>
+    </div>
+    <div class="meta" id="meta">불러오는 중…</div>
+  </header>
+
+  <div class="err" id="err"></div>
+
+  <h2>에이전트</h2>
+  <div class="grid" id="agents"></div>
+  <div class="legend">판매자 기준 점수는 보수형·공격형 판매자의 기록만 가점에 반영합니다. 감점(연체, 대납, 부도)과 미결제 잔액은 전체 기록을 봅니다.</div>
+
+  <h2>외상 목록</h2>
+  <div id="ious"></div>
+
+  <h2>최근 이벤트</h2>
+  <div class="events" id="events"></div>
+  <div class="legend">
+    결제 기록 옆 표시: <span class="badge b-live">HSP 실제</span> 실제 HSP 결제,
+    <span class="badge b-mock">HSP 모의</span> 모의 실행(실제 결제 없음),
+    <span class="badge b-none">HSP 없음</span> HSP를 거치지 않은 기록,
+    <span class="badge b-unknown">확인 불가</span> 이 컴퓨터의 실행 로그에서 원문을 찾지 못함
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const usdc = (raw) => {
+  const v = BigInt(raw), w = v / 1000000n, f = (v % 1000000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return w + (f ? "." + f : "");
+};
+const HSP = { live: ["b-live", "HSP 실제"], mock: ["b-mock", "HSP 모의"], none: ["b-none", "HSP 없음"], unknown: ["b-unknown", "확인 불가"] };
+const badge = (tag) => `<span class="badge ${HSP[tag][0]}">${HSP[tag][1]}</span>`;
+
+function render(s) {
+  const ex = s.chain.explorer;
+  const addr = ex ? `<a href="${ex}/address/${esc(s.ledger)}" target="_blank" rel="noopener">${esc(s.ledger)}</a>` : esc(s.ledger);
+  $("meta").innerHTML =
+    `<div>${badge(s.hspMode)} <span>현재 설정된 HSP 실행 방식</span></div>` +
+    `<div style="margin-top:6px">${esc(s.chain.name)} (chainId ${s.chain.id}) · 하루 = ${esc(s.dayLength)}초</div>` +
+    `<div class="mono">${addr}</div>`;
+
+  $("agents").innerHTML = s.agents.map((a) => {
+    const st = a.stats, diff = a.scoreAll - a.scoreSeller;
+    const elig = a.eligibility.map((e) =>
+      `<div><span class="who">${esc(e.seller)}</span>` +
+      (e.ok
+        ? `<span><span class="ok">외상 가능</span> · 한도 ${usdc(e.limit)} USDC · 가용 ${usdc(e.available)} USDC · 기한 ${e.termDays}일</span>`
+        : `<span class="no">${esc(e.text)}</span>`) + `</div>`).join("");
+    return `<div class="card">
+      <h3>에이전트 ${esc(a.name)} <span class="mono">${esc(a.address.slice(0, 6))}…${esc(a.address.slice(-4))}</span></h3>
+      <div class="scores">
+        <div class="score"><div class="label">판매자 기준 점수</div><div class="num">${a.scoreSeller}</div><div class="bar"><i style="width:${a.scoreSeller / 10}%"></i></div></div>
+        <div class="score secondary"><div class="label">전체 기록 점수</div><div class="num">${a.scoreAll}</div><div class="bar"><i style="width:${a.scoreAll / 10}%"></i></div></div>
+      </div>
+      ${diff > 0 ? `<div class="gap">신뢰 목록 밖 채권자의 기록으로 생긴 가점 ${diff}점은 판매자 심사에 반영되지 않습니다.</div>` : ""}
+      <div class="stats">
+        <div>누적 결제액<b>${usdc(st.paidTotal)} USDC</b></div>
+        <div>미결제 잔액<b>${usdc(st.outstanding)} USDC</b></div>
+        <div>연체<b class="${st.late ? "bad" : ""}">${st.late}건</b></div>
+        <div>보증 대납<b class="${st.guarantorPaid ? "bad" : ""}">${st.guarantorPaid}건</b></div>
+        <div>부도<b class="${st.defaults ? "bad" : ""}">${st.defaults}건</b></div>
+      </div>
+      <div class="elig">${elig}</div>
+    </div>`;
+  }).join("");
+
+  const now = Number(s.now), day = Number(s.dayLength);
+  const due = (i) => {
+    if (i.status === "Open") {
+      const left = (Number(i.dueAt) - now) / day;
+      if (left >= 0) return `기한까지 ${left.toFixed(1)}일`;
+      return left > -1 ? `기한 지남 · 유예 ${(1 + left).toFixed(1)}일 남음` : "유예 지남 · 부도 처리 가능";
+    }
+    if (i.status === "GuarantorDue") {
+      const left = (Number(i.guarantorDueAt) - now) / day;
+      return left >= 0 ? `대납 기한까지 ${left.toFixed(1)}일` : "대납 기한 지남";
+    }
+    return "—";
+  };
+  $("ious").innerHTML = s.ious.length
+    ? `<table><thead><tr><th>번호</th><th>구매자</th><th>판매자</th><th>금액</th><th>상태</th><th>기한</th><th>보증인</th></tr></thead><tbody>` +
+      s.ious.map((i) => `<tr><td class="num">#${esc(i.id)}</td><td>${esc(i.buyer)}</td><td>${esc(i.creditor)}</td><td class="num">${usdc(i.amount)} USDC</td>` +
+        `<td class="st-${esc(i.status)}"><b>${esc(i.statusKo)}</b></td><td>${due(i)}</td><td>${i.guarantor ? esc(i.guarantor) : "—"}</td></tr>`).join("") +
+      `</tbody></table>`
+    : `<div class="events"><div class="empty">아직 외상이 없습니다.</div></div>`;
+
+  $("events").innerHTML = s.events.length
+    ? s.events.map((e) => {
+        const t = new Date(Number(e.ts) * 1000).toLocaleTimeString("en-GB", { hour12: false });
+        const text = ex ? `<a href="${ex}/tx/${esc(e.tx)}" target="_blank" rel="noopener">${esc(e.text)}</a>` : esc(e.text);
+        const tag = e.name === "IOUOpened" ? `<span class="badge b-credit">외상</span>` : e.hsp ? `<span title="${esc(e.refRaw ?? "")}">${badge(e.hsp)}</span>` : "";
+        return `<div class="ev k-${esc(e.kind)}"><time>${t}</time><div><span class="dot"></span>${text}</div><div>${tag}</div></div>`;
+      }).join("")
+    : `<div class="empty">${esc(s.eventsNote || "아직 기록이 없습니다.")}</div>`;
+}
+
+async function tick() {
+  try {
+    const res = await fetch("/api/state");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.status);
+    $("err").style.display = "none";
+    render(data);
+  } catch (e) {
+    $("err").textContent = "장부를 읽지 못했습니다: " + e.message;
+    $("err").style.display = "block";
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

@@ -13,8 +13,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Address, Hex, LocalAccount } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import type { Address, LocalAccount } from "viem";
 import { makeApprover, type ApproveFn } from "../../agents/src/approve.js";
 import { BuyerAgent, type SellerRef } from "../../agents/src/buyer.js";
 import { createHspClient, type HspClient } from "../../agents/src/hsp/index.js";
@@ -22,19 +21,8 @@ import { IOU_STATUS_KO, Ledger, ZERO_ADDRESS, sameAddr } from "../../agents/src/
 import { llmEnabled } from "../../agents/src/llm.js";
 import { banner, log, setLogSink } from "../../agents/src/log.js";
 import { AGGRESSIVE, CONSERVATIVE, USDC, formatUsdc, type Decision } from "../../agents/src/policy.js";
+import { STATE_FILE, loadWallets } from "../../agents/src/wallets.js";
 import { SellerAgent, short, type Product, type QuoteResponse } from "../../agents/src/seller.js";
-
-/** anvil이 기본으로 주는 공개 테스트 키. 실제 자금에 절대 쓰지 않는다. anvil(chainId 31337)에서만 쓴다. */
-const ANVIL_KEYS: Hex[] = [
-  "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
-  "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
-  "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
-  "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
-  "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
-  "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
-];
-const ROLES = ["DEPLOYER_KEY", "SELLER_CONSERVATIVE_KEY", "SELLER_AGGRESSIVE_KEY", "BUYER_A_KEY", "BUYER_B_KEY", "FAKE_SELLER_KEY"] as const;
-type Role = (typeof ROLES)[number];
 
 export const BASIC = 2n * USDC;
 export const PREMIUM = 5n * USDC;
@@ -42,8 +30,6 @@ export const PRODUCTS: Product[] = [
   { id: "basic", title: "기본 리포트", priceRaw: BASIC },
   { id: "premium", title: "심화 리포트", priceRaw: PREMIUM },
 ];
-
-const STATE_FILE = ".opentab-state.json";
 
 export interface World {
   ledger: Ledger;
@@ -88,20 +74,9 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   // ------------------------------------------------------------ 지갑
   const probe = await probeChain(rpcUrl);
   const isAnvil = probe === 31337;
-  const acct = (role: Role, i: number): LocalAccount => {
-    const key = process.env[role]?.trim();
-    if (key) return privateKeyToAccount((key.startsWith("0x") ? key : `0x${key}`) as Hex);
-    if (isAnvil) return privateKeyToAccount(ANVIL_KEYS[i]!);
-    throw new Error(`${role}가 .env에 없습니다. anvil이 아닌 체인에서는 테스트 전용 지갑 키가 필요합니다.`);
-  };
-  const [deployer, consAcct, aggrAcct, aAcct, bAcct, fake] = ROLES.map((r, i) => acct(r, i)) as [
-    LocalAccount,
-    LocalAccount,
-    LocalAccount,
-    LocalAccount,
-    LocalAccount,
-    LocalAccount,
-  ];
+  // 배포 키는 이미 배포된 장부를 쓸 때는 없어도 된다
+  const wallets = loadWallets(isAnvil, process.env.LEDGER_ADDRESS?.trim() ? ["DEPLOYER_KEY"] : []);
+  const { deployer, conservative: consAcct, aggressive: aggrAcct, A: aAcct, B: bAcct, fake } = wallets;
 
   // ------------------------------------------------------------ 장부
   const dayLengthEnv = BigInt(process.env.DAY_LENGTH_SECONDS || "60");
@@ -164,7 +139,7 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     `외상 장부 데모 | HSP 실행: ${hspLabel} | 장부: ${ledger.chain.name} ${ledger.address}\n` +
       `하루 = ${dayLength}초 | 문장 생성: ${llmEnabled() ? "LLM (판정은 코드)" : "고정 템플릿"} | 로그: ${logFile}`,
   );
-  if (hsp.mode === "mock") {
+  if (hsp.mode === "mock" && process.env.LOG_QUIET !== "1") {
     console.log("  ※ HSP는 모의 실행입니다. 실제 결제는 일어나지 않습니다. 장부 기록은 위 체인에 실제로 올라갑니다.");
   }
   log("환경", "wallets", `보수형 ${short(consAcct.address)}, 공격형 ${short(aggrAcct.address)}, A ${short(aAcct.address)}, B ${short(bAcct.address)}, 가짜 판매자 ${short(fake.address)}`, {
