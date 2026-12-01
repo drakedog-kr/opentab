@@ -149,7 +149,7 @@ npm run hsp:probe -- --pay
 
 8. `.env`에서 `HSP_MODE=live`, `TEAM_NAME`, `LEDGER_RPC_URL=https://testnet.hsk.xyz`를 채우고 데모를 돌린다. live에서는 자동 승인이 막혀 있어 매 결제마다 사람이 승인한다.
 
-`DAY_LENGTH_SECONDS`(하루의 길이)는 HSP 결제 확정에 걸리는 시간을 먼저 재고 정한다. 장면 4의 상환은 3일 안에, 장면 5의 대납은 3일 안에 확정돼야 한다.
+`DAY_LENGTH_SECONDS`(하루의 길이)는 HSP 결제 확정에 걸리는 시간을 먼저 재고 정한다. 장면 4의 상환은 3일 안에, 장면 5의 대납은 3일 안에 확정돼야 한다. 점검용 결제에서 Sepolia 확정까지 약 18분이 걸렸으므로 하루는 900초(기한 45분) 정도가 적당하다. 그러면 전체 실행에 2시간 가까이 걸린다.
 
 메인넷 배포는 `--rpc-url hsk_mainnet`과 `DAY_LENGTH_SECONDS=86400`으로 같은 스크립트를 쓴다.
 
@@ -180,6 +180,20 @@ npm run hsp:probe -- --pay
 | HSP 상태 | 제출 직후 `payment-submitted`, 27초 뒤 `payment-included`, 약 3분 9초 뒤 `payment-safe` |
 
 Sepolia에서 이 거래가 성공했고 확정(finalized)된 것을 직접 확인했다. 그런데 HSP에서는 `payment-finalized`를 보지 못했다. 체인에서 확정된 시점(제출 후 약 18분)부터 이 주문에 대한 `query_payment`와 `get_order`가 `gateway code 30001: payment invalid` 오류를 돌려준다. 결제하지 않은 다른 주문은 정상 조회된다. 원인은 아직 모른다.
+
+### 결제 확정을 확인하는 방법
+
+기본 동작은 브리프대로다. 판매자는 HSP가 `payment-finalized`를 돌려줄 때만 장부에 기록한다. 위 오류가 나면 "HSP에서 확정을 확인하지 못했다"고 알리고 멈춘다.
+
+대체 경로는 기본으로 꺼져 있다. `.env`에 `HSP_FINALITY_FALLBACK=onchain`을 넣으면, HSP가 `payment-included`나 `payment-safe`까지 알려 준 뒤 조회 오류(30001)를 내는 경우에 한해 판매자가 결제 체인에서 직접 확인한다.
+
+- HSP가 알려 준 거래 해시의 거래가 성공했는가
+- 그 거래에서 결제 토큰이 구매자 주소에서 판매자 주소로 주문 금액만큼 옮겨졌는가
+- 그 거래가 든 블록이 체인의 확정(finalized) 블록 이하인가
+
+셋 다 맞을 때만 기록한다. 이 경우 로그에는 `finality_source: "onchain"`과 HSP의 마지막 상태가 남고, 사람이 읽는 줄에도 "확정은 체인에서 직접 확인"이라고 적힌다. HSP의 응답을 `payment-finalized`로 바꿔 적지 않는다. HSP가 정상으로 돌아오면 대체 경로가 켜져 있어도 HSP의 `payment-finalized`를 쓴다.
+
+위 점검용 결제 거래에 이 확인을 돌려 보면 성공, 1.000101 USDC 전송, 확정으로 나온다.
 
 ### 데모 시나리오의 결제
 

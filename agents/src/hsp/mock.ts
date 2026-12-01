@@ -99,6 +99,8 @@ export interface MockHspOptions {
   stepMs?: number;
   /** 주문 금액 위에 붙이는 수수료 (6자리 정수). 기본 0 */
   feeRaw?: bigint;
+  /** 확정될 시점부터 조회에 "gateway code 30001: payment invalid" 오류를 낸다 (실제 서버에서 본 현상) */
+  invalidAfterSafe?: boolean;
   now?: () => number;
 }
 
@@ -109,12 +111,14 @@ export class MockHspClient extends BaseHspClient {
   private failNext = false;
   private stepMs: number;
   private feeRaw: bigint;
+  private invalidAfterSafe: boolean;
   private now: () => number;
 
   constructor(opts: MockHspOptions = {}) {
     super();
     this.stepMs = opts.stepMs ?? Number(process.env.MOCK_HSP_STEP_MS ?? 300);
     this.feeRaw = opts.feeRaw ?? 0n;
+    this.invalidAfterSafe = opts.invalidAfterSafe ?? false;
     this.now = opts.now ?? Date.now;
   }
 
@@ -294,6 +298,9 @@ export class MockHspClient extends BaseHspClient {
         if (!f) throw new HspError("[mock] query_payment: flow_id 또는 payment_request_id가 필요", tool, 40400);
         if (a.expected_merchant_name !== f.merchantName) {
           throw new HspError("[mock] query_payment: expected_merchant_name 불일치", tool, 40300);
+        }
+        if (this.invalidAfterSafe && this.status(f) === "payment-finalized") {
+          throw new HspError("[mock] gateway code 30001: payment invalid", tool, 30001);
         }
         return {
           flow_id: f.flowId,

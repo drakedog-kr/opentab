@@ -16,7 +16,15 @@ import { fileURLToPath } from "node:url";
 import type { Address, LocalAccount } from "viem";
 import { makeApprover, type ApproveFn } from "../../agents/src/approve.js";
 import { BuyerAgent, type SellerRef } from "../../agents/src/buyer.js";
-import { createHspClient, type HspClient } from "../../agents/src/hsp/index.js";
+import {
+  createHspClient,
+  finalityFallbackEnabled,
+  paymentRpcUrl,
+  rpcChainVerifier,
+  selectPayToken,
+  type ChainVerifier,
+  type HspClient,
+} from "../../agents/src/hsp/index.js";
 import { IOU_STATUS_KO, Ledger, ZERO_ADDRESS, sameAddr } from "../../agents/src/ledger.js";
 import { llmEnabled } from "../../agents/src/llm.js";
 import { banner, log, setLogSink } from "../../agents/src/log.js";
@@ -138,12 +146,20 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   await B.listen();
   const directory = { [aAcct.address.toLowerCase()]: A.url, [bAcct.address.toLowerCase()]: B.url };
 
-  const conservative = new SellerAgent({ policy: CONSERVATIVE, account: consAcct, trusted, products: PRODUCTS, merchantName, directory }, ledger, hsp, log);
-  const aggressive = new SellerAgent({ policy: AGGRESSIVE, account: aggrAcct, trusted, products: PRODUCTS, merchantName, directory }, ledger, hsp, log);
+  // 대체 경로 (기본 꺼짐): HSP가 블록 포함 뒤 조회 오류를 낼 때 결제 체인에서 확정을 직접 확인한다
+  let chainVerifier: ChainVerifier | undefined;
+  if (hsp.mode === "live" && finalityFallbackEnabled()) {
+    const { token } = selectPayToken(await hsp.getChainConfig({}));
+    chainVerifier = rpcChainVerifier(paymentRpcUrl(Number(token.chain_id)));
+  }
+  const sellerBase = { trusted, products: PRODUCTS, merchantName, directory, chainVerifier };
+  const conservative = new SellerAgent({ ...sellerBase, policy: CONSERVATIVE, account: consAcct }, ledger, hsp, log);
+  const aggressive = new SellerAgent({ ...sellerBase, policy: AGGRESSIVE, account: aggrAcct }, ledger, hsp, log);
 
   banner(
     `외상 장부 데모 | HSP 실행: ${hspLabel} | 장부: ${ledger.chain.name} ${ledger.address}\n` +
-      `하루 = ${dayLength}초 | 문장 생성: ${llmEnabled() ? "LLM (판정은 코드)" : "고정 템플릿"} | 로그: ${logFile}`,
+      `하루 = ${dayLength}초 | 문장 생성: ${llmEnabled() ? "LLM (판정은 코드)" : "고정 템플릿"} | 로그: ${logFile}` +
+      (hsp.mode === "live" ? `\n결제 확정 확인: ${chainVerifier ? "HSP 상태, 조회 오류 시 체인에서 직접 확인 (대체 경로 켜짐)" : "HSP의 payment-finalized만 인정"}` : ""),
   );
   if (hsp.mode === "mock" && process.env.LOG_QUIET !== "1") {
     console.log("  ※ HSP는 모의 실행입니다. 실제 결제는 일어나지 않습니다. 장부 기록은 위 체인에 실제로 올라갑니다.");

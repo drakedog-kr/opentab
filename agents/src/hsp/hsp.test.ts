@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { HSP_ERR_QUOTE_EXPIRED, HSP_TOOLS, HspError, buildArgs, selectPayToken } from "./client.js";
-import { PaymentFailed, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
+import type { ChainCheck, ChainVerifier } from "./chainFinality.js";
+import { HspQueryUnavailable, PaymentFailed, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
 import { MockHspClient, parseUsd } from "./mock.js";
 
 const noLog = () => {};
@@ -303,6 +304,90 @@ describe("판매 측 결제 확인 (실제 query_payment 응답 모양)", () => 
     const r = response();
     mutate(r);
     expect(() => verifySettlement(r, { order, payer })).toThrow(pattern);
+  });
+});
+
+describe("확정 시점부터 HSP 조회가 30001 오류를 낼 때", () => {
+  const seller = privateKeyToAccount(generatePrivateKey());
+  const buyer = privateKeyToAccount(generatePrivateKey());
+
+  async function submitted() {
+    const hsp = new MockHspClient({ stepMs: 15, invalidAfterSafe: true });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    await payOrder(hsp, { flowId: order.flowId, account: buyer, expectedPayTo: seller.address, amountRaw: 2n * USDC, maxFeeRaw: 0n, approve: yes, log: noLog, actor: "b" });
+    return { hsp, order };
+  }
+  const stub = (results: Array<Partial<ChainCheck>>): ChainVerifier & { calls: any[] } => {
+    const calls: any[] = [];
+    return {
+      rpcUrl: "stub",
+      calls,
+      async check(p) {
+        calls.push(p);
+        const r = results[Math.min(calls.length - 1, results.length - 1)]!;
+        return { success: true, transferredRaw: 2n * USDC, blockNumber: 100n, finalizedBlock: 90n, finalized: false, ...r };
+      },
+    };
+  };
+
+  it("기본(대체 경로 꺼짐): 확정을 확인하지 못했다고 알리고 멈춘다", async () => {
+    const { hsp, order } = await submitted();
+    const seen: string[] = [];
+    const wait = waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 5, actor: "s", log: (_a, _e, _h, d) => seen.push(String(d?.status)) });
+    await expect(wait).rejects.toBeInstanceOf(HspQueryUnavailable);
+    await expect(wait).rejects.toThrow(/payment-safe 이후 조회 오류/);
+    expect(seen).toContain("payment-safe");
+    expect(seen).not.toContain("payment-finalized");
+  });
+
+  it("대체 경로 켜짐: HSP가 알려 준 거래를 체인에서 검증하고, 확정될 때까지 기다린다", async () => {
+    const { hsp, order } = await submitted();
+    const verifier = stub([{ finalized: false }, { finalized: false }, { finalized: true, finalizedBlock: 120n }]);
+    const events: string[] = [];
+    const fin = await waitFinalized(hsp, {
+      flowId: order.flowId,
+      merchantName: "team",
+      intervalMs: 5,
+      actor: "s",
+      log: (_a, e) => events.push(e),
+      onchain: { verifier, token: order.token, payer: buyer.address, payTo: seller.address, minRaw: 2n * USDC },
+    });
+    expect(fin.finalitySource).toBe("onchain");
+    expect(fin.onchain).toMatchObject({ lastHspStatus: "payment-safe", blockNumber: 100n, finalizedBlock: 120n });
+    expect(fin.response.status).toBe("payment-safe"); // HSP의 마지막 정상 응답. finalized로 바꿔 쓰지 않는다
+    expect(verifier.calls.length).toBe(3);
+    expect(verifier.calls[0]).toMatchObject({ token: order.token, from: buyer.address, to: seller.address });
+    expect(verifier.calls[0].txHash).toMatch(/^mock-tx-/);
+    expect(events).toContain("hsp.query_payment.error");
+    expect(events.at(-1)).toBe("chain.finalized");
+  });
+
+  it("대체 경로 켜짐: 체인에서 실패했거나 수량이 모자라면 기록하지 않는다", async () => {
+    const a = await submitted();
+    const base = { merchantName: "team", intervalMs: 5, actor: "s", log: noLog };
+    const on = (v: ChainVerifier, order: { token: string }) => ({ verifier: v, token: order.token, payer: buyer.address, payTo: seller.address, minRaw: 2n * USDC });
+    await expect(waitFinalized(a.hsp, { ...base, flowId: a.order.flowId, onchain: on(stub([{ success: false }]), a.order) })).rejects.toBeInstanceOf(PaymentFailed);
+    const b = await submitted();
+    await expect(
+      waitFinalized(b.hsp, { ...base, flowId: b.order.flowId, onchain: on(stub([{ transferredRaw: 1n * USDC, finalized: true }]), b.order) }),
+    ).rejects.toThrow(/필요한 수량/);
+  });
+
+  it("HSP가 정상이면 대체 경로가 켜져 있어도 HSP의 payment-finalized를 쓴다", async () => {
+    const hsp = new MockHspClient({ stepMs: 10 });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    await payOrder(hsp, { flowId: order.flowId, account: buyer, expectedPayTo: seller.address, amountRaw: 2n * USDC, maxFeeRaw: 0n, approve: yes, log: noLog, actor: "b" });
+    const verifier = stub([{ finalized: true }]);
+    const fin = await waitFinalized(hsp, {
+      flowId: order.flowId,
+      merchantName: "team",
+      intervalMs: 5,
+      actor: "s",
+      log: noLog,
+      onchain: { verifier, token: order.token, payer: buyer.address, payTo: seller.address, minRaw: 2n * USDC },
+    });
+    expect(fin.finalitySource).toBe("hsp");
+    expect(verifier.calls.length).toBe(0);
   });
 });
 

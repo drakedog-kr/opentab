@@ -4,6 +4,7 @@ import { MockHspClient } from "./mock.js";
 
 export * from "./client.js";
 export * from "./flow.js";
+export * from "./chainFinality.js";
 export { LiveHspClient, HspBlockedError, checkHealth } from "./live.js";
 export { MockHspClient } from "./mock.js";
 

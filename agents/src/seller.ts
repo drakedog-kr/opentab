@@ -9,7 +9,18 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Address, Hex, LocalAccount } from "viem";
-import { PaymentFailed, WaitTimeout, createOrder, verifySettlement, waitFinalized, type HspClient, type Order } from "./hsp/index.js";
+import {
+  HspQueryUnavailable,
+  PaymentFailed,
+  SELLER_SHORTFALL_BPS,
+  WaitTimeout,
+  createOrder,
+  verifySettlement,
+  waitFinalized,
+  type ChainVerifier,
+  type HspClient,
+  type Order,
+} from "./hsp/index.js";
 import { post, serve, type Served } from "./http.js";
 import { IOU_STATUS_KO, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
 import { explain, type Explanation } from "./llm.js";
@@ -32,6 +43,11 @@ export interface SellerConfig {
   merchantName: string;
   /** 보증인 주소(소문자) -> 그 에이전트의 수신 주소(URL). 대납 청구에 쓴다 */
   directory?: Record<string, string>;
+  /**
+   * 대체 경로: HSP가 블록 포함 뒤 조회 오류를 낼 때 결제 체인에서 확정을 직접 확인한다.
+   * 주지 않으면(기본) HSP의 payment-finalized만 인정한다.
+   */
+  chainVerifier?: ChainVerifier;
 }
 
 export type OrderKind = "prepaid" | "repayment" | "guarantor_payment";
@@ -91,6 +107,8 @@ export interface SettleResult {
   txHash?: string;
   paymentRef?: string;
   delivery?: Delivery;
+  /** 확정을 HSP 상태로 확인했는지, 체인에서 직접 확인했는지 */
+  finalitySource?: "hsp" | "onchain";
 }
 
 export interface SellerInfo {
@@ -338,9 +356,25 @@ export class SellerAgent {
         log: this.log,
         actor: this.actor,
         timeoutMs: waitMs,
+        onchain: this.cfg.chainVerifier && {
+          verifier: this.cfg.chainVerifier,
+          token: order.token,
+          payer: rec.payer,
+          payTo: order.payTo,
+          minRaw: order.amountRaw - (order.amountRaw * SELLER_SHORTFALL_BPS) / 10_000n,
+        },
       });
     } catch (e) {
       if (e instanceof WaitTimeout) return { done: false, status: e.status };
+      if (e instanceof HspQueryUnavailable) {
+        this.log(this.actor, "hsp.query_unavailable", `[HSP ${this.hsp.mode}] ${e.message}`, {
+          hsp: this.hsp.mode,
+          flow_id: order.flowId,
+          last_status: e.lastStatus,
+          tx: e.txHash ?? null,
+          hsp_error: e.hspError,
+        });
+      }
       if (e instanceof PaymentFailed) {
         this.log(this.actor, "hsp.payment_failed", `[HSP ${this.hsp.mode}] 결제 실패(${e.status}). 장부에 기록하지 않음`, {
           hsp: this.hsp.mode,
@@ -354,6 +388,11 @@ export class SellerAgent {
     // 확정된 결제가 이 주문의 것인지 응답으로 확인한다 (상점 이름, 수취·지불 주소, 토큰, 금액)
     const settled = verifySettlement(fin.response, { order, payer: rec.payer });
 
+    // 확정을 무엇으로 확인했는지 로그에 구분해 남긴다
+    const confirmed =
+      fin.finalitySource === "onchain"
+        ? `HSP는 ${fin.onchain!.lastHspStatus}까지 확인, 확정은 체인에서 직접 확인 (블록 ${fin.onchain!.blockNumber})`
+        : "결제 확정 확인";
     const tag = `[HSP ${this.hsp.mode}]`;
     let txHash: Hex;
     let delivery: Delivery | undefined;
@@ -367,6 +406,8 @@ export class SellerAgent {
       token_paid_raw: settled.paidRaw ?? null,
       payment_tx: settled.txHash ?? null,
       network: order.network,
+      finality_source: fin.finalitySource,
+      last_hsp_status: fin.onchain?.lastHspStatus ?? fin.status,
     };
 
     if (rec.kind === "prepaid") {
@@ -376,7 +417,7 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordPrepaid",
-        `${tag} 결제 확정 확인. 선불 ${formatUsdc(order.amountRaw)} USDC 기록 (${short(rec.payer)}), 상품 전달. paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. 선불 ${formatUsdc(order.amountRaw)} USDC 기록 (${short(rec.payer)}), 상품 전달. paymentRef 원문 ${fin.ref.raw}`,
         { ...base, buyer: rec.payer, tx: txHash },
       );
     } else if (rec.kind === "repayment") {
@@ -385,7 +426,7 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordRepayment",
-        `${tag} 결제 확정 확인. 외상 #${rec.iouId} 상환 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. 외상 #${rec.iouId} 상환 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
         { ...base, iou_id: rec.iouId, status: iou.status, tx: txHash },
       );
     } else {
@@ -393,12 +434,12 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordGuarantorPayment",
-        `${tag} 결제 확정 확인. 외상 #${rec.iouId} 보증인 대납 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. 외상 #${rec.iouId} 보증인 대납 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
         { ...base, iou_id: rec.iouId, guarantor: rec.payer, tx: txHash },
       );
     }
 
-    rec.result = { done: true, status: fin.status, txHash, paymentRef: fin.ref.raw, delivery };
+    rec.result = { done: true, status: fin.status, txHash, paymentRef: fin.ref.raw, delivery, finalitySource: fin.finalitySource };
     return rec.result;
   }
 
