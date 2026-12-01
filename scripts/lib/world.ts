@@ -197,6 +197,13 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     hsp: hsp.mode,
   });
 
+  if (hsp.mode === "live" && process.platform === "darwin") {
+    // 실제 실행은 오래 걸리고 기한이 있다. 이 프로세스가 도는 동안만 Mac이 유휴 잠자기에 들지 않게 한다 (설정은 바꾸지 않는다).
+    spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" })
+      .on("error", () => undefined)
+      .unref();
+  }
+
   if (hsp.mode === "live") {
     // HSP는 상점 이름, 수취 주소, 지불 주소를 사람이 확인한 값으로만 쓰라고 요구한다. 실행마다 한 번 확인한다.
     const confirmed = await approve("HSP 상점 이름과 주소 확인 (이 실행 전체에 적용)", {
