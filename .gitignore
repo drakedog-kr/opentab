@@ -9,3 +9,6 @@ contracts/broadcast/*/31337/
 contracts/broadcast/**/dry-run/
 contracts/broadcast/**/run-[0-9]*.json
 contracts/broadcast/**/*.lock
+
+# 로컬 도구 설정
+.claude/
