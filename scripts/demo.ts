@@ -7,12 +7,14 @@
  * LEDGER_RPC_URL이 비어 있으면 anvil을 띄워서 돌린다. HSP_MODE=mock이면 결제는 모의 실행이다.
  */
 import { scene1 } from "./scene1.js";
+import { scene2 } from "./scene2.js";
 import { scene3 } from "./scene3.js";
 import { scene4 } from "./scene4.js";
+import { scene5 } from "./scene5.js";
 import { seed } from "./seed.js";
 import { createWorld, type World } from "./lib/world.js";
 
-const SCENES: Record<string, (w: World) => Promise<void>> = { "1": scene1, "3": scene3, "4": scene4 };
+const SCENES: Record<string, (w: World) => Promise<void>> = { "1": scene1, "2": scene2, "3": scene3, "4": scene4, "5": scene5 };
 
 const arg = process.argv.find((a) => a.startsWith("--scenes="));
 const picked = arg ? arg.slice("--scenes=".length).split(",") : Object.keys(SCENES);
