@@ -227,3 +227,24 @@ export function describeDecision(policy: SellerPolicy, d: Decision): string {
         : `보증 거절: 보증인이 ${policy.name} 기준 미달 (보증인 점수 ${d.guarantorScore})`;
   }
 }
+
+const BIGINT_KEYS = [
+  "amount",
+  "limit",
+  "available",
+  "offered",
+  "requested",
+  "outstanding",
+  "guarantorLimit",
+  "guarantorCap",
+  "guarantorAvailable",
+] as const;
+
+/** HTTP로 받은 판정(금액이 문자열)을 bigint로 되돌린다 */
+export function reviveDecision(wire: unknown): Decision {
+  const d = { ...(wire as Record<string, unknown>) };
+  for (const k of BIGINT_KEYS) {
+    if (typeof d[k] === "string" || typeof d[k] === "number") d[k] = BigInt(d[k] as string);
+  }
+  return d as unknown as Decision;
+}

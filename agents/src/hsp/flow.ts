@@ -216,6 +216,17 @@ export class PaymentFailed extends Error {
   }
 }
 
+/** 아직 확정되지 않았다. 실패가 아니다. 같은 flow_id를 다시 조회하면 된다. */
+export class WaitTimeout extends Error {
+  constructor(
+    readonly flowId: string,
+    readonly status: string,
+  ) {
+    super(`결제 확정 대기 시간 초과: flow_id ${flowId}, 마지막 상태 ${status}`);
+    this.name = "WaitTimeout";
+  }
+}
+
 export interface FinalizedPayment {
   status: string;
   response: Json;
@@ -255,9 +266,7 @@ export async function waitFinalized(
       return { status, response: res, ref: paymentRefOf(hsp.mode, p.flowId), elapsedMs: Date.now() - start };
     }
     if (/fail|reject|cancel|expire/i.test(status)) throw new PaymentFailed(p.flowId, status);
-    if (Date.now() - start > timeout) {
-      throw new Error(`결제 확정 대기 시간 초과: flow_id ${p.flowId}, 마지막 상태 ${status}`);
-    }
+    if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, status);
     await new Promise((r) => setTimeout(r, interval));
   }
 }
