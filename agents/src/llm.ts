@@ -1,32 +1,32 @@
 /**
- * 협상 문장과 근거 설명.
+ * Negotiation sentence and rationale.
  *
- * 입력은 코드가 이미 내린 판정 결과다. LLM은 그 결과를 문장으로 옮길 뿐이고,
- * 출력은 화면과 로그에만 쓰인다. 승인 여부, 한도, 점수는 LLM 출력과 무관하다.
- * API 키가 없거나 호출이 실패하면 고정 문장 템플릿으로 동작한다.
+ * The input is a decision the code has already made. The LLM only puts that result into words, and
+ * its output is used only on screen and in logs. Approval, credit limit and score do not depend on the LLM output.
+ * Without an API key, or when the call fails, the fixed sentence template is used.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { jsonSafe } from "./log.js";
 import { describeDecision, type Decision, type SellerPolicy } from "./policy.js";
 
 export interface Explanation {
-  /** 상대 에이전트에게 보내는 한두 문장 */
+  /** One or two sentences sent to the other agent */
   message: string;
-  /** 사람이 읽을 근거 설명 */
+  /** Rationale for a human reader */
   rationale: string;
   source: "llm" | "template";
 }
 
 const MODEL = "claude-opus-5-5";
 
-const SYSTEM = `당신은 AI 에이전트 간 외상 거래에서 판매 에이전트의 대변인입니다.
-입력으로 판매자의 심사 결과(JSON)를 받습니다. 이 결과는 이미 코드가 확정한 것이며 당신은 바꿀 수 없습니다.
-숫자(점수, 한도, 금액, 기한)는 입력에 있는 값만 그대로 쓰고, 새 조건이나 약속을 만들지 마세요.
-금액은 USDC 단위로 이미 변환되어 있습니다.
+const SYSTEM = `You are the spokesperson for a seller agent in credit trades between AI agents.
+The input is the seller's assessment result (JSON). This result has already been fixed by code and you cannot change it.
+For numbers (score, credit limit, amount, term), use only the values in the input exactly as they are, and do not make up new conditions or promises.
+Amounts are already converted to USDC.
 
-정확히 두 줄로 답하세요.
-MESSAGE: 상대 에이전트에게 보내는 한국어 한두 문장
-RATIONALE: 사람이 읽을 근거 설명 한국어 한 문장 (예: "점수 650점, 미결제 2 USDC, 한도 6 USDC라서 4 USDC까지 외상이 가능합니다.")`;
+Answer in exactly two lines.
+MESSAGE: one or two sentences in English sent to the other agent
+RATIONALE: one sentence in English giving the rationale for a human reader (e.g. "With a score of 650, 2 USDC outstanding and a credit limit of 6 USDC, up to 4 USDC can be bought on credit.")`;
 
 let client: Anthropic | undefined;
 
@@ -36,7 +36,7 @@ export function llmEnabled(): boolean {
 
 export function templateExplanation(policy: SellerPolicy, decision: Decision): Explanation {
   const line = describeDecision(policy, decision);
-  return { message: `[${policy.name} 판매자] ${line}`, rationale: line, source: "template" };
+  return { message: `[${policy.name} seller] ${line}`, rationale: line, source: "template" };
 }
 
 export async function explain(policy: SellerPolicy, decision: Decision, context: Record<string, unknown> = {}): Promise<Explanation> {
@@ -71,19 +71,19 @@ export async function explain(policy: SellerPolicy, decision: Decision, context:
     return { message, rationale, source: "llm" };
   } catch (e) {
     if (e instanceof Anthropic.AuthenticationError) {
-      console.error("  (LLM 인증 실패. 고정 문장 템플릿으로 계속합니다)");
+      console.error("  (LLM authentication failed. Continuing with the fixed sentence template)");
     } else if (e instanceof Anthropic.RateLimitError) {
-      console.error("  (LLM 호출 한도 초과. 고정 문장 템플릿으로 계속합니다)");
+      console.error("  (LLM rate limit exceeded. Continuing with the fixed sentence template)");
     } else if (e instanceof Anthropic.APIError) {
-      console.error(`  (LLM 호출 실패 ${e.status}. 고정 문장 템플릿으로 계속합니다)`);
+      console.error(`  (LLM call failed ${e.status}. Continuing with the fixed sentence template)`);
     } else {
-      console.error(`  (LLM 호출 실패: ${(e as Error).message}. 고정 문장 템플릿으로 계속합니다)`);
+      console.error(`  (LLM call failed: ${(e as Error).message}. Continuing with the fixed sentence template)`);
     }
     return fallback;
   }
 }
 
-/** 6자리 정수 금액을 USDC 숫자 문자열로 바꿔 LLM이 단위를 헷갈리지 않게 한다 */
+/** Converts 6-decimal integer amounts to USDC number strings so the LLM does not confuse the units */
 function toUsdc(d: Decision): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(d)) {

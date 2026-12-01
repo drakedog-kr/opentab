@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 import {Script, console} from "forge-std/Script.sol";
 import {CreditLedger} from "../src/CreditLedger.sol";
 
-/// 사용법 (contracts/ 에서):
+/// Usage (from contracts/):
 ///   DAY_LENGTH_SECONDS=60 forge script script/Deploy.s.sol --rpc-url hsk_testnet --private-key $DEPLOYER_KEY --broadcast
 ///   DAY_LENGTH_SECONDS=86400 forge script script/Deploy.s.sol --rpc-url hsk_mainnet --private-key $DEPLOYER_KEY --broadcast
 contract Deploy is Script {

@@ -1,10 +1,10 @@
-/** 모든 단계를 JSON 한 줄과 사람이 읽는 한 줄로 남긴다. */
+/** Records every step as one JSON line and one human-readable line. */
 export type LogFn = (actor: string, event: string, human: string, data?: Record<string, unknown>) => void;
 
 export const jsonSafe = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);
 
 let sink: ((line: string) => void) | undefined;
-/** JSON 줄을 파일 등으로도 보내고 싶을 때 */
+/** For also sending the JSON lines elsewhere, such as to a file */
 export function setLogSink(fn: ((line: string) => void) | undefined) {
   sink = fn;
 }

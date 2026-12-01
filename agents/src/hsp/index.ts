@@ -10,9 +10,9 @@ export { MockHspClient } from "./mock.js";
 
 export const DEFAULT_HSP_URL = "https://mcp-qa.hashkeymerchant.com/";
 
-/** HSP_MODE=live | mock 으로 구현을 고른다. 기본은 mock. */
+/** HSP_MODE=live | mock selects the implementation. The default is mock. */
 export async function createHspClient(mode = process.env.HSP_MODE ?? "mock"): Promise<HspClient> {
   if (mode === "mock") return new MockHspClient();
   if (mode === "live") return LiveHspClient.connect(process.env.HSP_MCP_URL || DEFAULT_HSP_URL);
-  throw new Error(`HSP_MODE는 live 또는 mock이어야 합니다: ${mode}`);
+  throw new Error(`HSP_MODE must be live or mock: ${mode}`);
 }

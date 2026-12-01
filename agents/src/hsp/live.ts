@@ -1,9 +1,9 @@
 /**
- * 실제 HSP MCP 서버 연결 (Streamable HTTP).
+ * Connection to the real HSP MCP server (Streamable HTTP).
  *
- * - 실행 환경의 공인 IP가 HSP 허용 목록에 있어야 한다. 차단되면(403 등) 재시도하지 않고 알린다.
- * - 접속 후 도구 목록과 입력 스키마를 조회해서 8개가 모두 있는지 확인한다.
- * - 응답을 지어내지 않는다. 서버가 준 JSON을 그대로 돌려준다.
+ * - The public IP of the runtime environment must be on HSP's allowlist. If blocked (403 etc.), it reports this and does not retry.
+ * - After connecting, it queries the tool list and input schemas and checks that all 8 are present.
+ * - Responses are never made up. The JSON the server gave is returned as is.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -15,14 +15,14 @@ export class HspBlockedError extends Error {
     readonly status: number | string,
   ) {
     super(
-      `HSP 서버 접속이 차단되었습니다 (${url}, ${status}). ` +
-        `이 실행 환경의 공인 IP가 HSP 허용 목록에 있는지 확인하세요. 재시도하지 않습니다.`,
+      `Access to the HSP server is blocked (${url}, ${status}). ` +
+        `Check that this runtime environment's public IP is on HSP's allowlist. Not retrying.`,
     );
     this.name = "HspBlockedError";
   }
 }
 
-/** GET /health. 200이 아니면 HspBlockedError */
+/** GET /health. HspBlockedError if not 200 */
 export async function checkHealth(baseUrl: string): Promise<{ status: number; body: string }> {
   const url = new URL("health", baseUrl.endsWith("/") ? baseUrl : baseUrl + "/").toString();
   let res: Response;
@@ -67,7 +67,7 @@ export class LiveHspClient extends BaseHspClient {
     if (missing.length > 0) {
       await client.close();
       throw new Error(
-        `HSP 서버에 필요한 도구가 없습니다: ${missing.join(", ")}. 서버가 준 도구: ${tools.map((t) => t.name).join(", ")}`,
+        `The HSP server lacks required tools: ${missing.join(", ")}. Tools the server gave: ${tools.map((t) => t.name).join(", ")}`,
       );
     }
     return self;
@@ -79,11 +79,11 @@ export class LiveHspClient extends BaseHspClient {
 
   inputSchema(tool: HspTool): ToolSchema {
     const s = this.schemas.get(tool);
-    if (!s) throw new Error(`스키마 없음: ${tool}`);
+    if (!s) throw new Error(`No schema: ${tool}`);
     return s;
   }
 
-  /** 연결(세션)을 새로 만든다. 긴 실행 중에 세션이 끊겼을 때 쓴다 */
+  /** Creates a new connection (session). Used when the session drops during a long run */
   private async reconnect(): Promise<void> {
     await this.client.close().catch(() => undefined);
     const client = new Client({ name: "opentab-credit-ledger", version: "0.1.0" });
@@ -96,21 +96,21 @@ export class LiveHspClient extends BaseHspClient {
     try {
       res = await this.client.callTool({ name: tool, arguments: args });
     } catch (e) {
-      // 도구가 준 오류가 아니라 연결 쪽 오류다. 다시 연결해 둔다.
+      // This is a connection-side error, not an error the tool gave. Reconnect so the next call has a session.
       await this.reconnect().catch(() => undefined);
-      // 다시 불러도 결과가 달라지지 않는 도구만 한 번 재시도한다.
-      // create_order, finalize_payment, submit_payment는 처리됐는지 알 수 없으므로 재시도하지 않는다.
+      // Only tools whose result does not change when called again are retried, once.
+      // create_order, finalize_payment and submit_payment are not retried, because it is unknown whether they were processed.
       if (!RETRY_SAFE.has(tool)) throw e;
       res = await this.client.callTool({ name: tool, arguments: args });
     }
     const parsed = parseToolResult(res as Json);
     if (res.isError) {
-      throw new HspError(`${tool} 실패: ${JSON.stringify(parsed)}`, tool, findCode(parsed), parsed);
+      throw new HspError(`${tool} failed: ${JSON.stringify(parsed)}`, tool, findCode(parsed), parsed);
     }
-    // 오류를 isError 없이 본문 코드로 돌려주는 경우
+    // Case where the error comes back as a code in the body, without isError
     const code = findCode(parsed);
     if (code !== undefined && code !== 0 && code !== 200 && parsed.error !== undefined) {
-      throw new HspError(`${tool} 실패: ${JSON.stringify(parsed)}`, tool, code, parsed);
+      throw new HspError(`${tool} failed: ${JSON.stringify(parsed)}`, tool, code, parsed);
     }
     return parsed;
   }

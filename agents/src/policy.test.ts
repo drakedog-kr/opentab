@@ -14,8 +14,8 @@ import {
 } from "./policy.js";
 
 /**
- * reference/credit_sim.py의 Agent를 그대로 옮긴 메모리 모델.
- * 같은 시나리오에서 assess()가 시뮬레이션과 같은 결과를 내는지 본다.
+ * An in-memory model ported as-is from Agent in reference/credit_sim.py.
+ * Checks that assess() gives the same results as the simulation in the same scenario.
  */
 class SimAgent {
   payments: Array<[creditor: string, amount: bigint, onTime: boolean]> = [];
@@ -53,24 +53,24 @@ class SimAgent {
   }
 }
 
-const TRUSTED = new Set(["보수형", "공격형"]);
+const TRUSTED = new Set(["Conservative", "Aggressive"]);
 const BASIC = 2n * USDC;
 const PREMIUM = 5n * USDC;
 
-describe("데모 시나리오 (credit_sim.py와 동일)", () => {
+describe("Demo scenario (same as credit_sim.py)", () => {
   const A = new SimAgent();
   const B = new SimAgent();
   const score = (x: SimAgent, all = false) => x.applicant(all ? undefined : TRUSTED).score;
   const ask = (p: typeof CONSERVATIVE, x: SimAgent, req: bigint, g?: SimAgent) =>
     assess(p, x.applicant(TRUSTED), req, g?.applicant(TRUSTED));
 
-  it("사전 준비: A 650, B 400", () => {
-    A.payments.push(["보수형", BASIC, true], ["보수형", BASIC, true], ["공격형", BASIC, true]);
+  it("Seed: A 650, B 400", () => {
+    A.payments.push(["Conservative", BASIC, true], ["Conservative", BASIC, true], ["Aggressive", BASIC, true]);
     expect(score(A)).toBe(650);
     expect(score(B)).toBe(400);
   });
 
-  it("장면 1: B는 두 판매자에게 거절되고, 선불 뒤 500", () => {
+  it("Scene 1: B is rejected by both sellers, then 500 after a prepayment", () => {
     expect(ask(CONSERVATIVE, B, BASIC)).toEqual({
       kind: "reject_score",
       score: 400,
@@ -78,19 +78,19 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
       failedNoLate: false,
     });
     expect(ask(AGGRESSIVE, B, BASIC)).toMatchObject({ kind: "reject_score", score: 400, minScore: 600 });
-    B.payments.push(["보수형", BASIC, true]);
+    B.payments.push(["Conservative", BASIC, true]);
     expect(score(B)).toBe(500);
   });
 
-  it("장면 2: 가짜 판매자의 기록은 전체 700, 판매자 기준 500, 여전히 거절", () => {
-    for (let i = 0; i < 5; i++) B.payments.push(["가짜판매자", BASIC, true]);
+  it("Scene 2: with the fake seller's records, all-records 700, seller-view 500, still rejected", () => {
+    for (let i = 0; i < 5; i++) B.payments.push(["FakeSeller", BASIC, true]);
     expect(score(B, true)).toBe(700);
     expect(score(B)).toBe(500);
     expect(ask(CONSERVATIVE, B, BASIC)).toMatchObject({ kind: "reject_score", score: 500 });
     expect(ask(AGGRESSIVE, B, BASIC)).toMatchObject({ kind: "reject_score", score: 500 });
   });
 
-  it("장면 3: 보수형 4 USDC·3일, 공격형 6 USDC·7일", () => {
+  it("Scene 3: Conservative 4 USDC·3 days, Aggressive 6 USDC·7 days", () => {
     expect(ask(CONSERVATIVE, A, BASIC)).toEqual({
       kind: "approve",
       amount: BASIC,
@@ -111,7 +111,7 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
     expect(score(A)).toBe(650);
   });
 
-  it("장면 4: 공격형은 5 USDC 요청에 4 USDC까지만, 상환 후 A 700", () => {
+  it("Scene 4: Aggressive offers only up to 4 USDC for a 5 USDC request, A 700 after repayment", () => {
     expect(ask(AGGRESSIVE, A, PREMIUM)).toEqual({
       kind: "reduced",
       offered: 4n * USDC,
@@ -122,11 +122,11 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
       termDays: 7,
     });
     A.ownDebt -= BASIC;
-    A.payments.push(["보수형", BASIC, true]);
+    A.payments.push(["Conservative", BASIC, true]);
     expect(score(A)).toBe(700);
   });
 
-  it("장면 5: A의 보증 가능액 2 USDC, 기한 1일", () => {
+  it("Scene 5: A can guarantee up to 2 USDC, term 1 day", () => {
     expect(ask(CONSERVATIVE, B, BASIC)).toMatchObject({ kind: "reject_score", score: 500 });
     expect(ask(CONSERVATIVE, B, BASIC, A)).toEqual({
       kind: "guarantee_approve",
@@ -138,7 +138,7 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
       guarantorAvailable: 2n * USDC,
       termDays: 1,
     });
-    // 보증 가능액을 넘는 요청은 거절
+    // A request above the amount available for guarantee is rejected
     expect(ask(CONSERVATIVE, B, 3n * USDC, A)).toMatchObject({
       kind: "guarantee_reject",
       guarantorEligible: true,
@@ -151,7 +151,7 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
     expect(score(B)).toBe(450);
   });
 
-  it("장면 5 대납 후: B 200, A 620, A는 보수형 자격 상실, 공격형 유지", () => {
+  it("Scene 5 after the guarantor payment: B 200, A 620, A no longer qualifies with Conservative, still qualifies with Aggressive", () => {
     B.defaults += 1;
     B.ownDebt -= BASIC;
     A.gDebt -= BASIC;
@@ -175,40 +175,40 @@ describe("데모 시나리오 (credit_sim.py와 동일)", () => {
       termDays: 7,
     });
     expect(ask(AGGRESSIVE, B, BASIC)).toEqual({ kind: "reject_default", score: 200, defaults: 1 });
-    // 부도 이력이 있으면 보증이 있어도 선불만 가능
+    // With a default on record, prepayment only even with a guarantee
     expect(ask(AGGRESSIVE, B, BASIC, A)).toMatchObject({ kind: "reject_default" });
   });
 });
 
-describe("경계", () => {
-  it("만점은 1000", () => {
+describe("Edge cases", () => {
+  it("The maximum score is 1000", () => {
     const m = new SimAgent();
     for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) m.payments.push([`s${i}`, BASIC, true]);
     m.gSuccess = Array(5).fill("s0");
     expect(m.applicant().score).toBe(1000);
   });
 
-  it("0.01 USDC 결제 50건은 400 그대로", () => {
+  it("50 payments of 0.01 USDC leave the score at 400", () => {
     const s = new SimAgent();
-    for (let i = 0; i < 50; i++) s.payments.push(["보수형", 10_000n, true]);
+    for (let i = 0; i < 50; i++) s.payments.push(["Conservative", 10_000n, true]);
     expect(s.applicant(TRUSTED).score).toBe(400);
   });
 
-  it("가짜 판매자의 보증 성공은 가점 없음", () => {
+  it("Guarantee successes recorded by the fake seller earn no bonus", () => {
     const g = new SimAgent();
-    g.gSuccess = Array(5).fill("가짜판매자");
+    g.gSuccess = Array(5).fill("FakeSeller");
     expect(g.applicant(TRUSTED).score).toBe(400);
   });
 
-  it("점수는 0 아래로 내려가지 않는다", () => {
+  it("The score does not go below 0", () => {
     const d = new SimAgent();
     d.defaults = 2;
     expect(d.applicant(TRUSTED).score).toBe(0);
   });
 
-  it("보수형은 연체가 있으면 점수가 넘어도 거절, 공격형은 승인", () => {
+  it("Conservative rejects on a late repayment even when the score passes, Aggressive approves", () => {
     const x = new SimAgent();
-    for (const c of ["보수형", "공격형"]) for (let j = 0; j < 3; j++) x.payments.push([c, BASIC, true]);
+    for (const c of ["Conservative", "Aggressive"]) for (let j = 0; j < 3; j++) x.payments.push([c, BASIC, true]);
     x.late = 1;
     const ap = x.applicant(TRUSTED);
     expect(ap.score).toBe(400 + 300 + 100 - 60);
@@ -221,11 +221,11 @@ describe("경계", () => {
     expect(assess(AGGRESSIVE, ap, BASIC)).toMatchObject({ kind: "approve" });
   });
 
-  it("한도가 소진되면 0을 제시한다", () => {
+  it("Offers 0 when the credit limit is used up", () => {
     const x = new SimAgent();
-    x.payments.push(["보수형", BASIC, true], ["보수형", BASIC, true], ["공격형", BASIC, true]);
+    x.payments.push(["Conservative", BASIC, true], ["Conservative", BASIC, true], ["Aggressive", BASIC, true]);
     x.ownDebt = 2n * USDC;
-    x.gDebt = 2n * USDC; // 미결제 4 > 누적 6의 절반 -> -50 -> 600
+    x.gDebt = 2n * USDC; // outstanding 4 > half of total paid 6 -> -50 -> 600
     const ap = x.applicant(TRUSTED);
     expect(ap.score).toBe(600);
     expect(assess(AGGRESSIVE, ap, 3n * USDC)).toMatchObject({ kind: "reduced", offered: 2n * USDC });
@@ -233,17 +233,17 @@ describe("경계", () => {
     expect(assess(AGGRESSIVE, x.applicant(TRUSTED), BASIC)).toMatchObject({ kind: "reduced", offered: 0n });
   });
 
-  it("보증인이 기준 미달이면 보증 거절", () => {
+  it("The guarantee is rejected when the guarantor does not meet the criteria", () => {
     const b = new SimAgent();
     const g = new SimAgent();
-    g.payments.push(["보수형", BASIC, true]);
+    g.payments.push(["Conservative", BASIC, true]);
     expect(assess(CONSERVATIVE, b.applicant(TRUSTED), BASIC, g.applicant(TRUSTED))).toMatchObject({
       kind: "guarantee_reject",
       guarantorEligible: false,
     });
   });
 
-  it("이력이 없으면 한도 0", () => {
+  it("Credit limit is 0 with no history", () => {
     expect(creditLimit(CONSERVATIVE, new SimAgent().stats())).toBe(0n);
     expect(creditLimit(AGGRESSIVE, new SimAgent().stats())).toBe(0n);
   });

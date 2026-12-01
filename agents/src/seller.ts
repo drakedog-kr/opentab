@@ -1,11 +1,11 @@
 /**
- * 판매 에이전트 (HTTP 서버).
+ * Seller agent (HTTP server).
  *
- * 보수형과 공격형은 같은 코드에 설정만 다르게 준다.
- * - 구매 에이전트의 요청을 받아 장부를 조회하고 policy.ts로 판정한 뒤 조건을 돌려준다.
- * - 선불, 상환, 대납은 HSP 주문을 만들어 주고, 결제 확정을 직접 확인한 뒤 장부에 기록한다.
- * - 외상은 구매자(와 보증인)의 서명을 받아 openIOU를 호출하고 상품을 먼저 준다.
- * - 기한이 지나면 markDefault를 호출하고, 보증인이 있으면 보증인 에이전트에게 대납을 청구한다.
+ * Conservative and Aggressive run the same code with different settings.
+ * - Takes a buyer agent's request, reads the ledger, decides with policy.ts and returns the conditions.
+ * - For prepayment, repayment and guarantor payment, creates an HSP order, confirms payment finality itself, then records it on the ledger.
+ * - For credit, takes the signature of the buyer (and the guarantor), calls openIOU and delivers the product first.
+ * - Once the due date passes, calls markDefault and, if there is a guarantor, claims the guarantor payment from the guarantor agent.
  */
 import { randomBytes } from "node:crypto";
 import type { Address, Hex, LocalAccount } from "viem";
@@ -27,7 +27,7 @@ import {
   type WaitState,
 } from "./hsp/index.js";
 import { post, serve, type Served } from "./http.js";
-import { IOU_STATUS_KO, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
+import { IOU_STATUS_LABEL, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
 import { explain, type Explanation } from "./llm.js";
 import type { LogFn } from "./log.js";
 import { GUARANTEED_TERM_DAYS, assess, formatUsdc, type Applicant, type Decision, type SellerPolicy } from "./policy.js";
@@ -41,23 +41,23 @@ export interface Product {
 export interface SellerConfig {
   policy: SellerPolicy;
   account: LocalAccount;
-  /** 이 판매자가 기록을 믿는 채권자 목록. 점수의 가점은 이 목록의 기록만 반영한다 */
+  /** Creditors whose records this seller trusts. Score bonuses count only records from this list */
   trusted: Address[];
   products: Product[];
-  /** HSP merchant_name. 주문 생성과 조회에 같은 값을 쓴다 */
+  /** HSP merchant_name. The same value is used to create and to query orders */
   merchantName: string;
-  /** 보증인 주소(소문자) -> 그 에이전트의 수신 주소(URL). 대납 청구에 쓴다 */
+  /** Guarantor address (lowercase) -> that agent's inbox address (URL). Used to claim guarantor payment */
   directory?: Record<string, string>;
   /**
-   * 대체 경로: HSP의 query_payment가 블록 포함 뒤 조회 오류를 낼 때 확정을 확인하는 방법.
-   * 주지 않으면(기본) query_payment의 payment-finalized만 인정한다.
+   * Fallback: how to confirm finality when HSP's query_payment returns a query error after block inclusion.
+   * When not given (default), only payment-finalized from query_payment is accepted.
    */
   finalityFallback?: {
-    /** HSP 게이트웨이의 결제 상태 API에서 payment-finalized를 확인한다 */
+    /** Confirms payment-finalized through the HSP gateway's payment status API */
     gateway?: boolean;
-    /** 결제 체인에서 직접 확인한다 */
+    /** Confirms directly on the payment chain */
     chainVerifier?: ChainVerifier;
-    /** 테스트용: 게이트웨이 조회 함수를 바꿔 끼운다 */
+    /** For tests: swaps in a different gateway fetch function */
     gatewayFetcher?: GatewayPaymentFetcher;
   };
 }
@@ -88,7 +88,7 @@ export interface QuoteResponse {
   priceRaw: string;
   decision: Decision;
   explanation: Explanation;
-  /** 승인(또는 보증 승인)일 때만. 구매자와 보증인이 이 약정에 서명한다 */
+  /** Only when approved (or approved with a guarantee). The buyer and the guarantor sign these terms */
   terms?: TermsWire;
 }
 
@@ -106,34 +106,34 @@ export interface OrderResponse {
   amountRaw: string;
   kind: OrderKind;
   hspMode: "live" | "mock";
-  /** 결제 네트워크와 토큰 (HSP get_chain_config 기준) */
+  /** Payment network and token (per HSP get_chain_config) */
   network: string;
   token: string;
   tokenSymbol: string;
   protocol: string;
-  /** 주문의 유효 기한 (ISO 시각) */
+  /** Order expiry (ISO time) */
   expiresAt?: string;
 }
 
-/** 앞선 실행에서 만든 주문을 다시 넘겨받을 때의 모양 */
+/** Shape of an order created in an earlier run when it is handed back */
 export interface RestoredOrder {
   kind: OrderKind;
   order: Order;
   payer: Address;
   productId?: string;
   iouId?: bigint;
-  /** 앞선 실행에서 query_payment로 마지막으로 본 상태 */
+  /** Last status seen through query_payment in the earlier run */
   waitState?: WaitState;
 }
 
 export interface SettleResult {
   done: boolean;
   status: string;
-  /** 장부 기록 트랜잭션 */
+  /** Ledger record transaction */
   txHash?: string;
   paymentRef?: string;
   delivery?: Delivery;
-  /** 확정을 무엇으로 확인했는가 (hsp = query_payment의 payment-finalized) */
+  /** What confirmed finality (hsp = payment-finalized from query_payment) */
   finalitySource?: FinalitySource;
 }
 
@@ -147,7 +147,7 @@ export interface SellerInfo {
   products: Array<{ id: string; title: string; priceRaw: string }>;
 }
 
-/** 약정 서명의 유효 시간. 보증은 사람이 승인해야 하므로 넉넉히 둔다 */
+/** How long a terms signature stays valid. Generous, because a guarantee needs human approval */
 const SIG_VALID_SECONDS = 3600n;
 
 export class SellerAgent {
@@ -163,7 +163,7 @@ export class SellerAgent {
     readonly hsp: HspClient,
     readonly log: LogFn,
   ) {
-    this.actor = `판매자:${cfg.policy.name}`;
+    this.actor = `Seller:${cfg.policy.name}`;
     this.writer = ledger.as(cfg.account);
   }
 
@@ -188,7 +188,7 @@ export class SellerAgent {
 
   private product(id: string): Product {
     const p = this.cfg.products.find((x) => x.id === id);
-    if (!p) throw new Error(`없는 상품: ${id}`);
+    if (!p) throw new Error(`Unknown product: ${id}`);
     return p;
   }
 
@@ -196,11 +196,11 @@ export class SellerAgent {
     return {
       productId: p.id,
       title: p.title,
-      content: `[${this.name} 판매자] ${p.title} 본문 (데모용 고정 텍스트)`,
+      content: `[${this.name} seller] ${p.title} body (fixed text for the demo)`,
     };
   }
 
-  /** 장부에서 신청자의 통계와 판매자 기준 점수를 읽는다 */
+  /** Reads the applicant's stats and seller-view score from the ledger */
   private async applicant(agent: Address): Promise<Applicant> {
     const [stats, score] = await Promise.all([
       this.ledger.statsOf(agent, this.cfg.trusted),
@@ -209,7 +209,7 @@ export class SellerAgent {
     return { stats, score };
   }
 
-  /** 심사. 판정은 전부 policy.ts(코드)가 한다. */
+  /** Assessment. Every decision is made by policy.ts (code). */
   private async judge(buyer: Address, amount: bigint, guarantor?: Address) {
     const buyerApp = await this.applicant(buyer);
     const guarantorApp = guarantor && !sameAddr(guarantor, ZERO_ADDRESS) ? await this.applicant(guarantor) : undefined;
@@ -217,7 +217,7 @@ export class SellerAgent {
     return { decision, buyerApp, guarantorApp };
   }
 
-  // ---------------------------------------------------------------- 후불 요청
+  // ---------------------------------------------------------------- Pay-later requests
 
   async quote(req: { buyer: string; productId: string; guarantor?: string }): Promise<QuoteResponse> {
     const product = this.product(req.productId);
@@ -229,8 +229,8 @@ export class SellerAgent {
     this.log(
       this.actor,
       "seller.assess",
-      `${short(buyer)}의 ${product.title}(${formatUsdc(product.priceRaw)} USDC) 후불 요청 심사: 판매자 기준 점수 ${buyerApp.score}, 전체 기록 점수 ${scoreAll}` +
-        (guarantorApp ? `, 보증인 ${short(guarantor!)} 점수 ${guarantorApp.score}` : ""),
+      `Assessing the pay-later request from ${short(buyer)} for ${product.title} (${formatUsdc(product.priceRaw)} USDC): seller-view score ${buyerApp.score}, all-records score ${scoreAll}` +
+        (guarantorApp ? `, guarantor ${short(guarantor!)} score ${guarantorApp.score}` : ""),
       {
         buyer,
         product: product.id,
@@ -277,12 +277,12 @@ export class SellerAgent {
     };
   }
 
-  /** 서명된 약정을 받아 외상을 열고 상품을 먼저 준다. 여기서 다시 심사한다(이전 견적을 믿지 않는다). */
+  /** Takes the signed terms, opens the IOU and delivers the product first. Assesses again here (the earlier quote is not trusted). */
   async openCredit(req: { productId: string; terms: TermsWire; buyerSig: string; guarantorSig?: string }): Promise<CreditResponse> {
     const product = this.product(req.productId);
     const terms = termsFromWire(req.terms);
-    if (!sameAddr(terms.creditor, this.address)) throw new Error("이 판매자 앞으로 된 약정이 아닙니다.");
-    if (terms.amount !== product.priceRaw) throw new Error("약정 금액이 상품 가격과 다릅니다.");
+    if (!sameAddr(terms.creditor, this.address)) throw new Error("These terms are not made out to this seller.");
+    if (terms.amount !== product.priceRaw) throw new Error("The amount in the terms differs from the product price.");
 
     const guaranteed = !sameAddr(terms.guarantor, ZERO_ADDRESS);
     const { decision } = await this.judge(terms.buyer, terms.amount, guaranteed ? terms.guarantor : undefined);
@@ -290,8 +290,8 @@ export class SellerAgent {
       (decision.kind === "approve" && !guaranteed && terms.termDays === BigInt(decision.termDays)) ||
       (decision.kind === "guarantee_approve" && guaranteed && terms.termDays === BigInt(GUARANTEED_TERM_DAYS));
     if (!ok) {
-      this.log(this.actor, "seller.credit_refused", `외상 개설 거절: 재심사 결과 ${decision.kind}`, { decision, terms });
-      throw new Error(`외상을 열 수 없습니다 (재심사 결과: ${decision.kind}).`);
+      this.log(this.actor, "seller.credit_refused", `Refused to open the IOU: reassessment result ${decision.kind}`, { decision, terms });
+      throw new Error(`Cannot open the IOU (reassessment result: ${decision.kind}).`);
     }
 
     const { hash, iouId } = await this.writer.openIOU(terms, req.buyerSig as Hex, (req.guarantorSig ?? "0x") as Hex);
@@ -299,17 +299,17 @@ export class SellerAgent {
     this.log(
       this.actor,
       "ledger.openIOU",
-      `외상 #${iouId} 개설: ${short(terms.buyer)}에게 ${formatUsdc(terms.amount)} USDC, 기한 ${terms.termDays}일` +
-        (guaranteed ? `, 보증인 ${short(terms.guarantor)}` : "") +
-        `. 상품을 먼저 전달`,
+      `IOU #${iouId} opened: ${formatUsdc(terms.amount)} USDC to ${short(terms.buyer)}, ${terms.termDays}-day term` +
+        (guaranteed ? `, guarantor ${short(terms.guarantor)}` : "") +
+        `. Product delivered first`,
       { iou_id: iouId, buyer: terms.buyer, guarantor: guaranteed ? terms.guarantor : null, amount_raw: terms.amount, due_at: iou.dueAt, tx: hash },
     );
     return { iouId: iouId.toString(), dueAt: iou.dueAt.toString(), txHash: hash, delivery: this.deliver(product) };
   }
 
-  // ---------------------------------------------------------------- HSP 결제
+  // ---------------------------------------------------------------- HSP payments
 
-  /** 선불, 상환, 대납용 HSP 주문을 만든다 */
+  /** Creates an HSP order for a prepayment, repayment or guarantor payment */
   async createPaymentOrder(req: { kind: OrderKind; payer: string; productId?: string; iouId?: string }): Promise<OrderResponse> {
     const payer = req.payer as Address;
     let amountRaw: bigint;
@@ -320,18 +320,18 @@ export class SellerAgent {
       const product = this.product(req.productId ?? "");
       amountRaw = product.priceRaw;
       rec.productId = product.id;
-      description = `선불: ${product.title}`;
+      description = `Prepayment: ${product.title}`;
     } else {
       const iou = await this.ledger.getIOU(BigInt(req.iouId ?? "0"));
-      if (!sameAddr(iou.creditor, this.address)) throw new Error("이 판매자의 외상이 아닙니다.");
+      if (!sameAddr(iou.creditor, this.address)) throw new Error("This IOU does not belong to this seller.");
       if (req.kind === "repayment") {
-        if (iou.status !== "Open") throw new Error(`상환할 수 없는 상태입니다: ${IOU_STATUS_KO[iou.status]}`);
-        if (!sameAddr(iou.buyer, payer)) throw new Error("이 외상의 구매자가 아닙니다.");
-        description = `외상 #${iou.id} 상환`;
+        if (iou.status !== "Open") throw new Error(`The IOU cannot be repaid in this status: ${IOU_STATUS_LABEL[iou.status]}`);
+        if (!sameAddr(iou.buyer, payer)) throw new Error("The payer is not the buyer of this IOU.");
+        description = `Repayment of IOU #${iou.id}`;
       } else {
-        if (iou.status !== "GuarantorDue") throw new Error(`대납할 수 없는 상태입니다: ${IOU_STATUS_KO[iou.status]}`);
-        if (!sameAddr(iou.guarantor, payer)) throw new Error("이 외상의 보증인이 아닙니다.");
-        description = `외상 #${iou.id} 보증 대납`;
+        if (iou.status !== "GuarantorDue") throw new Error(`A guarantor payment cannot be made in this status: ${IOU_STATUS_LABEL[iou.status]}`);
+        if (!sameAddr(iou.guarantor, payer)) throw new Error("The payer is not the guarantor of this IOU.");
+        description = `Guarantor payment for IOU #${iou.id}`;
       }
       amountRaw = iou.amount;
       rec.iouId = iou.id;
@@ -360,31 +360,31 @@ export class SellerAgent {
   }
 
   /**
-   * 앞선 실행(프로세스)에서 이 판매자가 만든 주문을 다시 넘겨받는다. 주문 기록은 메모리에만 있어서,
-   * 결제가 제출된 뒤 프로세스가 끝나면 사라진다. 넘겨받은 뒤의 확정 확인과 장부 기록은 settle()이 평소대로 한다.
+   * Takes back an order this seller created in an earlier run (process). Order records live only in memory, so
+   * they are lost if the process ends after the payment is submitted. After the handover, settle() confirms finality and records on the ledger as usual.
    */
   restoreOrder(r: RestoredOrder): void {
     const { order } = r;
-    if (!sameAddr(order.payTo, this.address)) throw new Error(`이 판매자의 주문이 아닙니다: 수취 주소 ${order.payTo}`);
-    if (order.merchantName !== this.cfg.merchantName) throw new Error(`상점 이름이 다릅니다: ${order.merchantName}`);
-    if (order.mode !== this.hsp.mode) throw new Error(`HSP 실행 방식이 다릅니다: 주문은 ${order.mode}, 지금은 ${this.hsp.mode}`);
-    if (this.orders.has(order.flowId)) throw new Error(`이미 가지고 있는 주문입니다: ${order.flowId}`);
+    if (!sameAddr(order.payTo, this.address)) throw new Error(`Not this seller's order: pay-to address ${order.payTo}`);
+    if (order.merchantName !== this.cfg.merchantName) throw new Error(`The merchant name differs: ${order.merchantName}`);
+    if (order.mode !== this.hsp.mode) throw new Error(`The HSP mode differs: the order is ${order.mode}, the current mode is ${this.hsp.mode}`);
+    if (this.orders.has(order.flowId)) throw new Error(`This order is already held: ${order.flowId}`);
     if (r.kind === "prepaid") {
       const product = this.product(r.productId ?? "");
-      if (product.priceRaw !== order.amountRaw) throw new Error(`주문 금액이 상품 가격과 다릅니다: ${order.amountRaw} / ${product.priceRaw}`);
+      if (product.priceRaw !== order.amountRaw) throw new Error(`The order amount differs from the product price: ${order.amountRaw} / ${product.priceRaw}`);
     } else if (r.iouId === undefined) {
-      throw new Error("상환과 대납 주문은 외상 번호가 있어야 합니다.");
+      throw new Error("Repayment and guarantor payment orders need an IOU number.");
     }
     this.orders.set(order.flowId, { kind: r.kind, order, payer: r.payer, productId: r.productId, iouId: r.iouId, waitState: r.waitState });
   }
 
   /**
-   * 결제 확정을 판매자가 직접 확인하고 장부에 기록한다.
-   * waitMs 안에 확정되지 않으면 done: false를 돌려준다. 구매 측이 다시 부르면 된다.
+   * The seller confirms payment finality itself and records it on the ledger.
+   * Returns done: false if the payment is not finalized within waitMs. The buyer side can call again.
    */
   async settle(req: { flowId: string; waitMs?: number }): Promise<SettleResult> {
     const rec = this.orders.get(req.flowId);
-    if (!rec) throw new Error(`이 판매자가 만든 주문이 아닙니다: ${req.flowId}`);
+    if (!rec) throw new Error(`Not an order created by this seller: ${req.flowId}`);
     if (rec.result?.done) return rec.result;
     if (rec.settling) return rec.settling;
     rec.settling = this.doSettle(rec, req.waitMs ?? 30_000).finally(() => {
@@ -393,7 +393,7 @@ export class SellerAgent {
     return rec.settling;
   }
 
-  /** 이 주문에 쓸 대체 경로. 설정이 없으면 undefined (기본: query_payment만 인정) */
+  /** The fallback to use for this order. undefined when not configured (default: only query_payment is accepted) */
   private fallbackFor(rec: OrderRecord): FinalityFallback | undefined {
     const cfg = this.cfg.finalityFallback;
     if (!cfg) return undefined;
@@ -421,7 +421,7 @@ export class SellerAgent {
         timeoutMs: waitMs,
         fallback: this.fallbackFor(rec),
         paymentRequestId: order.paymentRequestId,
-        // 구매 측이 /settle을 여러 번 부른다. 앞선 호출에서 본 상태를 이어받는다
+        // The buyer side calls /settle several times. Carries over the status seen in the earlier calls
         state: (rec.waitState ??= { last: "" }),
       });
     } catch (e) {
@@ -436,7 +436,7 @@ export class SellerAgent {
         });
       }
       if (e instanceof PaymentFailed) {
-        this.log(this.actor, "hsp.payment_failed", `[HSP ${this.hsp.mode}] 결제 실패(${e.status}). 장부에 기록하지 않음`, {
+        this.log(this.actor, "hsp.payment_failed", `[HSP ${this.hsp.mode}] Payment failed (${e.status}). Not recorded on the ledger`, {
           hsp: this.hsp.mode,
           flow_id: order.flowId,
           status: e.status,
@@ -445,15 +445,15 @@ export class SellerAgent {
       throw e;
     }
 
-    // 확정된 결제가 이 주문의 것인지 응답으로 확인한다 (상점 이름, 수취·지불 주소, 토큰, 금액)
+    // Checks from the response that the finalized payment belongs to this order (merchant name, pay-to and payer addresses, token, amount)
     const settled = verifySettlement(fin.response, { order, payer: rec.payer });
 
-    // 확정을 무엇으로 확인했는지 로그에 구분해 남긴다
+    // Logs what confirmed finality, kept distinct per source
     const how: Record<string, string> = {
-      hsp: "결제 확정 확인",
-      "hsp-gateway": `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 HSP 게이트웨이의 결제 상태(payment-finalized)로 확인`,
-      onchain: `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 체인에서 직접 확인 (블록 ${fin.onchain?.blockNumber})`,
-      "hsp-gateway+onchain": `query_payment는 ${fin.mcp?.lastStatus}까지 확인, 확정은 HSP 게이트웨이의 결제 상태(payment-finalized)와 체인(블록 ${fin.onchain?.blockNumber})에서 확인`,
+      hsp: "Payment finality confirmed",
+      "hsp-gateway": `query_payment confirmed up to ${fin.mcp?.lastStatus}; finality confirmed by the HSP gateway's payment status (payment-finalized)`,
+      onchain: `query_payment confirmed up to ${fin.mcp?.lastStatus}; finality confirmed directly on the chain (block ${fin.onchain?.blockNumber})`,
+      "hsp-gateway+onchain": `query_payment confirmed up to ${fin.mcp?.lastStatus}; finality confirmed by the HSP gateway's payment status (payment-finalized) and on the chain (block ${fin.onchain?.blockNumber})`,
     };
     const confirmed = how[fin.finalitySource]!;
     const tag = `[HSP ${this.hsp.mode}]`;
@@ -481,7 +481,7 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordPrepaid",
-        `${tag} ${confirmed}. 선불 ${formatUsdc(order.amountRaw)} USDC 기록 (${short(rec.payer)}), 상품 전달. paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. Prepayment of ${formatUsdc(order.amountRaw)} USDC recorded (${short(rec.payer)}), product delivered. Raw paymentRef ${fin.ref.raw}`,
         { ...base, buyer: rec.payer, tx: txHash },
       );
     } else if (rec.kind === "repayment") {
@@ -490,7 +490,7 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordRepayment",
-        `${tag} ${confirmed}. 외상 #${rec.iouId} 상환 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. Repayment of IOU #${rec.iouId} recorded (${formatUsdc(order.amountRaw)} USDC). Raw paymentRef ${fin.ref.raw}`,
         { ...base, iou_id: rec.iouId, status: iou.status, tx: txHash },
       );
     } else {
@@ -498,7 +498,7 @@ export class SellerAgent {
       this.log(
         this.actor,
         "ledger.recordGuarantorPayment",
-        `${tag} ${confirmed}. 외상 #${rec.iouId} 보증인 대납 기록 (${formatUsdc(order.amountRaw)} USDC). paymentRef 원문 ${fin.ref.raw}`,
+        `${tag} ${confirmed}. Guarantor payment for IOU #${rec.iouId} recorded (${formatUsdc(order.amountRaw)} USDC). Raw paymentRef ${fin.ref.raw}`,
         { ...base, iou_id: rec.iouId, guarantor: rec.payer, tx: txHash },
       );
     }
@@ -507,11 +507,11 @@ export class SellerAgent {
     return rec.result;
   }
 
-  // ---------------------------------------------------------------- 기한 관리
+  // ---------------------------------------------------------------- Due dates
 
   /**
-   * 이 판매자의 외상 중 기한과 유예가 지난 것을 부도 처리하고, 보증인이 있으면 대납을 청구한다.
-   * 대납 기한까지 넘긴 보증인은 부도 처리한다.
+   * Marks this seller's IOUs that are past the due date and the grace period as defaulted and, if there is a guarantor, claims the guarantor payment.
+   * A guarantor who also misses the guarantor payment due date is marked as defaulted.
    */
   async sweep(): Promise<{ defaulted: bigint[]; claimed: bigint[]; guarantorDefaulted: bigint[] }> {
     const out = { defaulted: [] as bigint[], claimed: [] as bigint[], guarantorDefaulted: [] as bigint[] };
@@ -527,17 +527,17 @@ export class SellerAgent {
         this.log(
           this.actor,
           "ledger.markDefault",
-          `외상 #${iou.id} 부도 처리: ${short(iou.buyer)}가 기한과 유예 안에 상환하지 않음` +
-            (guaranteed ? `. 채무가 보증인 ${short(iou.guarantor)}에게 넘어감` : ""),
+          `IOU #${iou.id} marked as defaulted: ${short(iou.buyer)} did not repay within the term and the grace period` +
+            (guaranteed ? `. The debt passes to guarantor ${short(iou.guarantor)}` : ""),
           { iou_id: iou.id, buyer: iou.buyer, guarantor: guaranteed ? iou.guarantor : null, amount_raw: iou.amount, tx },
         );
         if (guaranteed) {
           const inbox = this.cfg.directory?.[iou.guarantor.toLowerCase()];
           if (!inbox) {
-            this.log(this.actor, "seller.claim_undeliverable", `보증인 ${short(iou.guarantor)}의 수신 주소를 몰라 청구하지 못함`, { iou_id: iou.id });
+            this.log(this.actor, "seller.claim_undeliverable", `Could not claim: the inbox address of guarantor ${short(iou.guarantor)} is not known`, { iou_id: iou.id });
             continue;
           }
-          this.log(this.actor, "seller.claim", `보증인 ${short(iou.guarantor)}에게 외상 #${iou.id}의 대납 ${formatUsdc(iou.amount)} USDC 청구`, {
+          this.log(this.actor, "seller.claim", `Claiming the guarantor payment of ${formatUsdc(iou.amount)} USDC for IOU #${iou.id} from guarantor ${short(iou.guarantor)}`, {
             iou_id: iou.id,
             guarantor: iou.guarantor,
             amount_raw: iou.amount,
@@ -548,7 +548,7 @@ export class SellerAgent {
       } else if (iou.status === "GuarantorDue" && now > iou.guarantorDueAt) {
         const tx = await this.writer.markGuarantorDefault(iou.id);
         out.guarantorDefaulted.push(iou.id);
-        this.log(this.actor, "ledger.markGuarantorDefault", `외상 #${iou.id}: 보증인 ${short(iou.guarantor)}가 대납 기한을 넘겨 부도 처리`, {
+        this.log(this.actor, "ledger.markGuarantorDefault", `IOU #${iou.id}: guarantor ${short(iou.guarantor)} missed the guarantor payment due date and is marked as defaulted`, {
           iou_id: iou.id,
           guarantor: iou.guarantor,
           tx,
@@ -572,7 +572,7 @@ export class SellerAgent {
       port,
     );
     this.url = this.server.url;
-    this.log(this.actor, "seller.listen", `${this.url}에서 대기 (HSP ${this.hsp.mode === "live" ? "실제" : "모의"} 실행)`, {
+    this.log(this.actor, "seller.listen", `Listening on ${this.url} (HSP ${this.hsp.mode === "live" ? "live" : "mock"} run)`, {
       url: this.url,
       address: this.address,
       hsp: this.hsp.mode,

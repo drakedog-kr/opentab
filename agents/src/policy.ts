@@ -1,9 +1,9 @@
 /**
- * 판매자 심사 규칙. 순수 함수만 둔다.
- * 승인 여부, 한도, 기한은 전부 여기서 계산한다. LLM은 이 결과를 문장으로 옮길 뿐이다.
- * 기준은 reference/credit_sim.py의 assess()다.
+ * Seller assessment rules. Pure functions only.
+ * Approval, credit limit and term are all computed here. The LLM only puts this result into words.
+ * The reference is assess() in reference/credit_sim.py.
  *
- * 금액은 USDC 6자리 정수(bigint)다. 1 USDC = 1_000_000n.
+ * Amounts are USDC integers with 6 decimals (bigint). 1 USDC = 1_000_000n.
  */
 
 export const USDC = 1_000_000n;
@@ -11,7 +11,7 @@ export const MIN_AMOUNT = 1_000_000n;
 export const PER_CREDITOR_CAP = 3;
 export const GUARANTEED_TERM_DAYS = 1;
 
-/** 컨트랙트 statsOf()가 돌려주는 값. 가점 항목은 신뢰 채권자 범위, 감점과 잔액은 전체 기록. */
+/** The value returned by the contract's statsOf(). Bonus items cover trusted creditors only; penalties and the balance cover all records. */
 export interface Stats {
   qualifiedCount: number;
   creditorCount: number;
@@ -35,7 +35,7 @@ export interface SellerPolicy {
 }
 
 export const CONSERVATIVE: SellerPolicy = {
-  name: "보수형",
+  name: "Conservative",
   minScore: 650,
   needNoLate: true,
   limitRule: "avg2x",
@@ -43,7 +43,7 @@ export const CONSERVATIVE: SellerPolicy = {
 };
 
 export const AGGRESSIVE: SellerPolicy = {
-  name: "공격형",
+  name: "Aggressive",
   minScore: 600,
   needNoLate: false,
   limitRule: "cumulative",
@@ -60,7 +60,7 @@ export type Decision =
       termDays: number;
     }
   | {
-      /** 자격은 되지만 한도를 넘는다. offered까지만 제시한다. offered가 0이면 선불만 가능. */
+      /** Qualifies, but the request exceeds the credit limit. Offers only up to offered. If offered is 0, prepayment only. */
       kind: "reduced";
       offered: bigint;
       requested: bigint;
@@ -74,7 +74,7 @@ export type Decision =
       kind: "reject_score";
       score: number;
       minScore: number;
-      /** 점수는 넘지만 추가 조건(연체 0건)에 걸린 경우 true */
+      /** true when the score passes but the extra condition (0 late repayments) fails */
       failedNoLate: boolean;
     }
   | {
@@ -96,7 +96,7 @@ export type Decision =
       requested: bigint;
     };
 
-/** 컨트랙트 _score()와 같은 계산. 체인 없이 검증할 때 쓴다. */
+/** Same calculation as the contract's _score(). Used to verify without a chain. */
 export function computeScore(s: Stats): number {
   let plus = 400;
   plus += Math.min(300, 50 * s.qualifiedCount);
@@ -107,21 +107,21 @@ export function computeScore(s: Stats): number {
   return Math.max(0, Math.min(1000, plus - minus));
 }
 
-/** 외상 한도. 보수형은 평균 결제액의 2배, 공격형은 누적 결제액. */
+/** Credit limit. Conservative: twice the average payment. Aggressive: total paid. */
 export function creditLimit(policy: SellerPolicy, s: Stats): bigint {
   if (policy.limitRule === "cumulative") return s.paidTotal;
   if (s.paidCount === 0) return 0n;
   return (2n * s.paidTotal) / BigInt(s.paidCount);
 }
 
-/** 최소 점수와 추가 조건을 충족하는가 (부도 이력은 따로 본다). */
+/** Whether the minimum score and the extra condition are met (default history is checked separately). */
 export function meetsBar(policy: SellerPolicy, s: Stats, score: number): boolean {
   return score >= policy.minScore && !(policy.needNoLate && s.late > 0);
 }
 
 export interface Applicant {
   stats: Stats;
-  /** 판매자가 신뢰하는 채권자 목록으로 계산한 점수 (컨트랙트 scoreOf) */
+  /** Score computed over the seller's trusted creditor list (contract scoreOf) */
   score: number;
 }
 
@@ -136,7 +136,7 @@ export function assess(
 ): Decision {
   const { stats, score } = buyer;
 
-  // 부도 이력이 있으면 선불만 가능하다. 보증도 받지 않는다.
+  // With a default on record, prepayment only. A guarantee is not accepted either.
   if (stats.defaults > 0) {
     return { kind: "reject_default", score, defaults: stats.defaults };
   }
@@ -162,7 +162,7 @@ export function assess(
     const g = guarantor.stats;
     const guarantorEligible = g.defaults === 0 && meetsBar(policy, g, guarantor.score);
     const guarantorLimit = creditLimit(policy, g);
-    const guarantorCap = guarantorLimit / 2n; // 보증인 한도의 50%
+    const guarantorCap = guarantorLimit / 2n; // 50% of the guarantor's credit limit
     const guarantorAvailable = max0(minBig(guarantorCap, guarantorLimit - g.outstanding));
     if (guarantorEligible && request <= guarantorAvailable) {
       return {
@@ -194,7 +194,7 @@ export function assess(
   };
 }
 
-/** 6자리 정수를 "2", "0.5", "1.25" 같은 문자열로. */
+/** Turns a 6-decimal integer into a string such as "2", "0.5", "1.25". */
 export function formatUsdc(raw: bigint): string {
   const neg = raw < 0n;
   const v = neg ? -raw : raw;
@@ -203,28 +203,28 @@ export function formatUsdc(raw: bigint): string {
   return `${neg ? "-" : ""}${whole}${frac ? "." + frac : ""}`;
 }
 
-/** 판정 결과를 사람이 읽는 한 줄로. LLM이 없을 때의 고정 문장이자 로그 문장이다. */
+/** The decision as one human-readable line. It is the fixed sentence used without an LLM, and the log sentence. */
 export function describeDecision(policy: SellerPolicy, d: Decision): string {
   const u = formatUsdc;
   switch (d.kind) {
     case "approve":
-      return `승인: ${u(d.amount)} USDC 외상, 기한 ${d.termDays}일 (점수 ${d.score}, 한도 ${u(d.limit)} USDC, 가용 ${u(d.available)} USDC)`;
+      return `Approved: ${u(d.amount)} USDC on credit, ${d.termDays}-day term (score ${d.score}, credit limit ${u(d.limit)} USDC, available ${u(d.available)} USDC)`;
     case "reduced":
       return d.offered > 0n
-        ? `축소 제시: 요청 ${u(d.requested)} USDC 중 ${u(d.offered)} USDC까지 외상 가능, 기한 ${d.termDays}일 (점수 ${d.score}, 한도 ${u(d.limit)} USDC, 미결제 ${u(d.outstanding)} USDC)`
-        : `거절(한도 소진): 선불만 가능 (점수 ${d.score}, 한도 ${u(d.limit)} USDC, 미결제 ${u(d.outstanding)} USDC)`;
+        ? `Reduced offer: up to ${u(d.offered)} USDC on credit out of the ${u(d.requested)} USDC requested, ${d.termDays}-day term (score ${d.score}, credit limit ${u(d.limit)} USDC, outstanding ${u(d.outstanding)} USDC)`
+        : `Rejected (credit limit used up): prepayment only (score ${d.score}, credit limit ${u(d.limit)} USDC, outstanding ${u(d.outstanding)} USDC)`;
     case "reject_default":
-      return `거절(부도 이력 ${d.defaults}건): 선불만 가능 (점수 ${d.score})`;
+      return `Rejected (${d.defaults} default${d.defaults === 1 ? "" : "s"} on record): prepayment only (score ${d.score})`;
     case "reject_score":
       return d.failedNoLate
-        ? `거절(연체 이력): 선불 또는 보증 필요 (점수 ${d.score}, ${policy.name} 기준 연체 0건)`
-        : `거절(점수 미달): 선불 또는 보증 필요 (점수 ${d.score} < ${d.minScore})`;
+        ? `Rejected (late repayment on record): prepayment or a guarantee required (score ${d.score}, the ${policy.name} criteria require 0 late repayments)`
+        : `Rejected (score too low): prepayment or a guarantee required (score ${d.score} < ${d.minScore})`;
     case "guarantee_approve":
-      return `보증 승인: ${u(d.amount)} USDC 외상, 기한 ${d.termDays}일 (본인 점수 ${d.score}, 보증인 점수 ${d.guarantorScore}, 보증인 한도 ${u(d.guarantorLimit)} USDC, 보증 가능 ${u(d.guarantorAvailable)} USDC)`;
+      return `Approved with a guarantee: ${u(d.amount)} USDC on credit, ${d.termDays}-day term (buyer score ${d.score}, guarantor score ${d.guarantorScore}, guarantor credit limit ${u(d.guarantorLimit)} USDC, available for guarantee ${u(d.guarantorAvailable)} USDC)`;
     case "guarantee_reject":
       return d.guarantorEligible
-        ? `보증 거절: 요청 ${u(d.requested)} USDC가 보증 가능액 ${u(d.guarantorAvailable)} USDC를 넘음 (보증인 점수 ${d.guarantorScore})`
-        : `보증 거절: 보증인이 ${policy.name} 기준 미달 (보증인 점수 ${d.guarantorScore})`;
+        ? `Guarantee rejected: the requested ${u(d.requested)} USDC exceeds the ${u(d.guarantorAvailable)} USDC available for guarantee (guarantor score ${d.guarantorScore})`
+        : `Guarantee rejected: the guarantor does not meet the ${policy.name} criteria (guarantor score ${d.guarantorScore})`;
   }
 }
 
@@ -240,7 +240,7 @@ const BIGINT_KEYS = [
   "guarantorAvailable",
 ] as const;
 
-/** HTTP로 받은 판정(금액이 문자열)을 bigint로 되돌린다 */
+/** Converts a decision received over HTTP (amounts as strings) back to bigint */
 export function reviveDecision(wire: unknown): Decision {
   const d = { ...(wire as Record<string, unknown>) };
   for (const k of BIGINT_KEYS) {

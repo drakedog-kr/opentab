@@ -1,13 +1,13 @@
 /**
- * HSP 모의 구현. 실제 결제는 일어나지 않는다.
- * 모든 식별자에 "mock"이 들어가고, 모든 응답에 mock: true가 붙는다.
+ * Mock HSP implementation. No real payment happens.
+ * Every identifier contains "mock" and every response carries mock: true.
  *
- * 입력 스키마는 실제 HSP MCP 서버(2026-12-01 조회)와 같은 모양이다.
- * 응답의 모양은 실제 서버와 다를 수 있다 (flow.ts가 쓰는 필드만 맞춘다).
+ * The input schemas have the same shape as the real HSP MCP server (queried 2026-12-01).
+ * The response shapes may differ from the real server (only the fields flow.ts uses are matched).
  *
- * - 상태는 제출 뒤 시간에 따라 submitted → verified → included → safe → finalized로 바뀐다.
- * - 견적은 5분 뒤 만료된다 (오류 코드 30043).
- * - failNextPayment()로 실패 상태를 흉내 낸다.
+ * - After submission the status moves over time: submitted → verified → included → safe → finalized.
+ * - A quote expires after 5 minutes (error code 30043).
+ * - failNextPayment() simulates a failed status.
  */
 import { recoverTypedDataAddress, type Hex } from "viem";
 import {
@@ -67,7 +67,7 @@ const SCHEMAS: Record<HspTool, ToolSchema> = {
 
 export const MOCK_NETWORK = "sepolia";
 export const MOCK_CHAIN_ID = DEFAULT_PAY_CHAIN_ID;
-/** 주최 측 안내의 테스트 USDC 주소. mock에서는 표시용일 뿐 전송은 일어나지 않는다. */
+/** Test USDC address from the organizers' guide. In mock mode it is for display only; no transfer happens. */
 export const MOCK_TOKEN = DEFAULT_PAY_TOKEN;
 const QUOTE_TTL_MS = 5 * 60 * 1000;
 
@@ -95,13 +95,13 @@ interface Flow {
 }
 
 export interface MockHspOptions {
-  /** 상태가 한 단계 넘어가는 데 걸리는 시간 (ms) */
+  /** Time it takes for the status to advance one step (ms) */
   stepMs?: number;
-  /** 주문 금액 위에 붙이는 수수료 (6자리 정수). 기본 0 */
+  /** Fee added on top of the order amount (6-decimal integer). Default 0 */
   feeRaw?: bigint;
-  /** 확정될 시점부터 조회에 "gateway code 30001: payment invalid" 오류를 낸다 (실제 서버에서 본 현상) */
+  /** From the point of finality on, queries fail with "gateway code 30001: payment invalid" (seen on the real server) */
   invalidAfterSafe?: boolean;
-  /** payment-safe부터 조회에 "gateway code 10003: payment timeout" 오류를 낸다 (주문 유효 기한이 결제 도중에 지났을 때 실제 서버에서 본 현상) */
+  /** From payment-safe on, queries fail with "gateway code 10003: payment timeout" (seen on the real server when the order expiry passed mid-payment) */
   timeoutAfterIncluded?: boolean;
   now?: () => number;
 }
@@ -126,7 +126,7 @@ export class MockHspClient extends BaseHspClient {
     this.now = opts.now ?? Date.now;
   }
 
-  /** 다음에 제출되는 결제를 실패 상태로 만든다 */
+  /** Puts the next submitted payment into a failed status */
   failNextPayment() {
     this.failNext = true;
   }
@@ -140,11 +140,11 @@ export class MockHspClient extends BaseHspClient {
   async call(tool: HspTool, args: Json): Promise<Json> {
     const schema = SCHEMAS[tool];
     for (const k of schema.required ?? []) {
-      if (args[k] === undefined) throw new HspError(`[mock] ${tool}: ${k} 누락`, tool, 40000);
+      if (args[k] === undefined) throw new HspError(`[mock] ${tool}: missing ${k}`, tool, 40000);
     }
     const known = Object.keys(schema.properties ?? {});
     for (const k of Object.keys(args)) {
-      if (!known.includes(k)) throw new HspError(`[mock] ${tool}: 스키마에 없는 인자 ${k}`, tool, 40000);
+      if (!known.includes(k)) throw new HspError(`[mock] ${tool}: argument ${k} is not in the schema`, tool, 40000);
     }
     const res = this.dispatch(tool, args);
     return { mock: true, ...res };
@@ -152,7 +152,7 @@ export class MockHspClient extends BaseHspClient {
 
   private flow(tool: string, id: unknown): Flow {
     const f = this.flows.get(String(id));
-    if (!f) throw new HspError(`[mock] ${tool}: 없는 flow_id ${String(id)}`, tool, 40400);
+    if (!f) throw new HspError(`[mock] ${tool}: unknown flow_id ${String(id)}`, tool, 40400);
     return f;
   }
 
@@ -179,16 +179,16 @@ export class MockHspClient extends BaseHspClient {
         const details = cart?.contents?.payment_request?.details;
         const method = cart?.contents?.payment_request?.method_data?.[0]?.data;
         const total = details?.total?.amount;
-        if (!details?.id || !total || !method) throw new HspError("[mock] create_order: cart_mandate 형식 오류", tool, 40001);
-        if (total.currency !== "USD") throw new HspError("[mock] create_order: 통화는 USD만 가능", tool, 40001);
+        if (!details?.id || !total || !method) throw new HspError("[mock] create_order: malformed cart_mandate", tool, 40001);
+        if (total.currency !== "USD") throw new HspError("[mock] create_order: the currency must be USD", tool, 40001);
         if (Number(method.chain_id) !== MOCK_CHAIN_ID || String(method.contract_address).toLowerCase() !== MOCK_TOKEN.toLowerCase()) {
-          throw new HspError("[mock] create_order: get_chain_config에 없는 토큰", tool, 40001);
+          throw new HspError("[mock] create_order: token not in get_chain_config", tool, 40001);
         }
         const amountRaw = parseUsd(String(total.value));
-        if (amountRaw <= 0n) throw new HspError("[mock] create_order: 금액이 0 이하", tool, 40001);
+        if (amountRaw <= 0n) throw new HspError("[mock] create_order: amount is 0 or less", tool, 40001);
         for (const f of this.flows.values()) {
           if (f.merchantName === a.merchant_name && f.paymentRequestId === details.id) {
-            throw new HspError("[mock] create_order: payment_request_id 중복", tool, 40900);
+            throw new HspError("[mock] create_order: duplicate payment_request_id", tool, 40900);
           }
         }
         const n = ++this.seq;
@@ -196,7 +196,7 @@ export class MockHspClient extends BaseHspClient {
           flowId: `mock-flow-${n}-${rand()}`,
           paymentRequestId: String(details.id),
           merchantName: String(a.merchant_name),
-          payTo: String(a.pay_to), // 서버가 pay_to 인자로 덮어쓴다
+          payTo: String(a.pay_to), // the server overwrites it with the pay_to argument
           amountRaw,
           createdAt: this.now(),
         };
@@ -226,9 +226,9 @@ export class MockHspClient extends BaseHspClient {
 
       case "prepare_payment": {
         const f = this.flow(tool, a.flow_id);
-        if (f.submittedAt) throw new HspError("[mock] prepare_payment: 이미 제출된 주문", tool, 40900);
+        if (f.submittedAt) throw new HspError("[mock] prepare_payment: order already submitted", tool, 40900);
         if (a.protocol !== "eip3009") {
-          throw new HspError(`[mock] prepare_payment: 이 토큰의 payment_protocol과 다름 (${String(a.protocol)})`, tool, 40002);
+          throw new HspError(`[mock] prepare_payment: differs from this token's payment_protocol (${String(a.protocol)})`, tool, 40002);
         }
         const t = this.now();
         const expiresAt = t + QUOTE_TTL_MS;
@@ -273,7 +273,7 @@ export class MockHspClient extends BaseHspClient {
 
       case "finalize_payment": {
         const f = [...this.flows.values()].find((x) => x.quote?.cartHash === a.cart_hash);
-        if (!f?.quote) throw new HspError("[mock] finalize_payment: cart_hash에 해당하는 견적이 없음", tool, 40004);
+        if (!f?.quote) throw new HspError("[mock] finalize_payment: no quote for this cart_hash", tool, 40004);
         this.liveQuote(tool, f);
         f.signature = String(a.signature);
         f.mandate = JSON.stringify({
@@ -289,8 +289,8 @@ export class MockHspClient extends BaseHspClient {
 
       case "submit_payment": {
         const f = [...this.flows.values()].find((x) => x.mandate !== undefined && x.mandate === a.payment_mandate_json);
-        if (!f) throw new HspError("[mock] submit_payment: payment_mandate_json이 finalize 결과와 다름", tool, 40003);
-        if (f.submittedAt) throw new HspError("[mock] submit_payment: 이미 제출됨", tool, 40900);
+        if (!f) throw new HspError("[mock] submit_payment: payment_mandate_json differs from the finalize result", tool, 40003);
+        if (f.submittedAt) throw new HspError("[mock] submit_payment: already submitted", tool, 40900);
         this.liveQuote(tool, f);
         f.submittedAt = this.now();
         f.txHash = `mock-tx-0x${rand(64)}`;
@@ -304,15 +304,15 @@ export class MockHspClient extends BaseHspClient {
           a.flow_id !== undefined
             ? this.flow(tool, a.flow_id)
             : [...this.flows.values()].find((x) => x.paymentRequestId === a.payment_request_id);
-        if (!f) throw new HspError("[mock] query_payment: flow_id 또는 payment_request_id가 필요", tool, 40400);
+        if (!f) throw new HspError("[mock] query_payment: flow_id or payment_request_id is required", tool, 40400);
         if (a.expected_merchant_name !== f.merchantName) {
-          throw new HspError("[mock] query_payment: expected_merchant_name 불일치", tool, 40300);
+          throw new HspError("[mock] query_payment: expected_merchant_name mismatch", tool, 40300);
         }
         if (this.invalidAfterSafe && this.status(f) === "payment-finalized") {
           throw new HspError("[mock] gateway code 30001: payment invalid", tool, 30001);
         }
         if (this.timeoutAfterIncluded && ["payment-safe", "payment-finalized"].includes(this.status(f) ?? "")) {
-          // 실제 서버는 이 오류를 코드 필드 없이 문장으로만 준다
+          // The real server gives this error as a sentence only, without a code field
           throw new HspError("[mock] gateway code 10003: payment timeout", tool);
         }
         return {
@@ -331,9 +331,9 @@ export class MockHspClient extends BaseHspClient {
 
   private liveQuote(tool: string, f: Flow): Quote {
     const q = f.quote;
-    if (!q) throw new HspError(`[mock] ${tool}: 견적이 없음`, tool, 40004);
+    if (!q) throw new HspError(`[mock] ${tool}: no quote`, tool, 40004);
     if (this.now() > q.expiresAt) {
-      throw new HspError(`[mock] ${tool}: 견적 만료`, tool, HSP_ERR_QUOTE_EXPIRED);
+      throw new HspError(`[mock] ${tool}: quote expired`, tool, HSP_ERR_QUOTE_EXPIRED);
     }
     return q;
   }
@@ -345,7 +345,7 @@ export class MockHspClient extends BaseHspClient {
     return PAYMENT_STATUS_ORDER[Math.min(steps, PAYMENT_STATUS_ORDER.length - 1)];
   }
 
-  /** 실제 게이트웨이의 결제 기록(GET /api/v1/payment/flow/{id})과 같은 모양의 모의 기록 */
+  /** Mock record with the same shape as the real gateway payment record (GET /api/v1/payment/flow/{id}) */
   gatewayRecord(flowId: string): Json {
     const f = this.flow("gateway.payment_flow", flowId);
     const total = f.quote?.totalRaw ?? f.amountRaw;
@@ -365,12 +365,12 @@ export class MockHspClient extends BaseHspClient {
     };
   }
 
-  /** 테스트용: 제출된 결제의 (모의) 거래 해시 */
+  /** For tests: the (mock) transaction hash of a submitted payment */
   txHashOf(flowId: string): string | undefined {
     return this.flows.get(flowId)?.txHash;
   }
 
-  /** 테스트용: 서명이 실제로 payer의 것인지 확인한다 */
+  /** For tests: checks that the signature really is the payer's */
   async verifySignature(flowId: string): Promise<boolean> {
     const f = this.flow("verify", flowId);
     if (!f.quote || !f.signature) return false;
@@ -388,9 +388,9 @@ function rand(len = 8): string {
   return s;
 }
 
-/** "2", "2.50" 같은 USD 금액을 6자리 정수로 */
+/** USD amount such as "2" or "2.50" to a 6-decimal integer */
 export function parseUsd(s: string): bigint {
   const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(s.trim());
-  if (!m) throw new HspError(`금액 형식 오류: ${s}`, "create_order", 40001);
+  if (!m) throw new HspError(`Malformed amount: ${s}`, "create_order", 40001);
   return BigInt(m[1]!) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0") || "0");
 }

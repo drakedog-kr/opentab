@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// @title CreditLedger (외상 장부)
-/// @notice AI 에이전트 사이의 선불 결제, 외상, 연체, 부도, 보증을 기록하고 신용 점수를 계산한다.
-///         자금을 보관하지 않는다. 실제 결제는 HSP에서 일어나고, 여기에는 그 결과만 기록한다.
-///         기록을 올리는 쪽(msg.sender)이 채권자다. 누구나 채권자가 될 수 있고,
-///         어떤 채권자의 기록을 믿을지는 조회하는 쪽이 고른다.
+/// @title CreditLedger (the OpenTab ledger)
+/// @notice Records prepayments, IOUs, late repayments, defaults and guarantees between AI agents and computes
+///         credit scores. Holds no funds. The actual payments happen on HSP, and only their results are recorded
+///         here. The party that submits a record (msg.sender) is the creditor. Anyone can be a creditor, and
+///         the party that queries chooses which creditors' records to trust.
 contract CreditLedger {
-    // ---------------------------------------------------------------- 상수
+    // ---------------------------------------------------------------- Constants
 
-    uint256 public constant MIN_AMOUNT = 1_000_000; // 1 USDC (6자리)
+    uint256 public constant MIN_AMOUNT = 1_000_000; // 1 USDC (6 decimals)
     uint256 public constant GRACE_DAYS = 1;
     uint256 public constant GUARANTOR_PAY_DAYS = 3;
     uint256 public constant GUARANTEED_TERM_DAYS = 1;
@@ -24,19 +24,19 @@ contract CreditLedger {
         "IOUTerms(address buyer,address creditor,uint256 amount,uint256 termDays,address guarantor,uint256 nonce,uint256 sigDeadline)"
     );
 
-    /// @notice 하루의 길이(초). 실제 값은 86400, 시연은 60~120.
+    /// @notice Length of one day in seconds. The real value is 86400; the demo uses 60-120.
     uint256 public immutable dayLength;
 
-    // ---------------------------------------------------------------- 자료형
+    // ---------------------------------------------------------------- Types
 
     enum Status {
         None,
-        Open, // 미상환
-        Repaid, // 구매자가 상환 (기한 내 또는 유예 안)
-        Defaulted, // 구매자 부도, 보증인 없음 (종료)
-        GuarantorDue, // 구매자 부도, 채무가 보증인에게 넘어감
-        GuarantorPaid, // 보증인이 대납
-        GuarantorDefaulted // 보증인도 부도
+        Open, // not yet repaid
+        Repaid, // repaid by the buyer (on time or within the grace period)
+        Defaulted, // buyer defaulted, no guarantor (closed)
+        GuarantorDue, // buyer defaulted, the debt passes to the guarantor
+        GuarantorPaid, // the guarantor paid the debt
+        GuarantorDefaulted // the guarantor defaulted too
     }
 
     struct Terms {
@@ -44,7 +44,7 @@ contract CreditLedger {
         address creditor;
         uint256 amount;
         uint256 termDays;
-        address guarantor; // 없으면 0 주소
+        address guarantor; // zero address if none
         uint256 nonce;
         uint256 sigDeadline;
     }
@@ -60,46 +60,46 @@ contract CreditLedger {
         Status status;
     }
 
-    /// @dev (에이전트, 채권자) 쌍마다 쌓이는 가점 기록.
+    /// @dev Bonus record accumulated per (agent, creditor) pair.
     struct PairRecord {
-        uint32 qualified; // 기한 내, MIN_AMOUNT 이상 결제 건수
-        uint32 paidCount; // 결제 완료 건수 (선불과 상환)
-        uint32 guaranteeSuccess; // 보증한 외상이 기한 내 상환된 건수
+        uint32 qualified; // number of on-time payments of at least MIN_AMOUNT
+        uint32 paidCount; // number of completed payments (prepayments and repayments)
+        uint32 guaranteeSuccess; // number of guaranteed IOUs repaid on time
         bool listed;
-        uint256 paidTotal; // 누적 결제액
+        uint256 paidTotal; // total paid
     }
 
-    /// @dev 에이전트마다 쌓이는 전체 기록. 감점과 미결제 잔액.
+    /// @dev All-records data accumulated per agent. Penalties and the outstanding balance.
     struct GlobalRecord {
-        uint32 late; // 연체
-        uint32 guarantorPaid; // 보증 대납
-        uint32 defaults; // 부도
-        uint256 outstanding; // 미결제 잔액
+        uint32 late; // late repayments
+        uint32 guarantorPaid; // guarantor payments
+        uint32 defaults; // defaults
+        uint256 outstanding; // outstanding balance
     }
 
     struct Stats {
-        uint256 qualifiedCount; // 인정 결제 건수 (채권자 1곳당 3건까지)
-        uint256 creditorCount; // 인정 결제가 있는 채권자 수
-        uint256 paidTotal; // 누적 결제액
-        uint256 paidCount; // 결제 건수
-        uint256 guaranteeSuccess; // 보증 성공
-        uint256 late; // 연체 (전체 기록)
-        uint256 guarantorPaid; // 대납 (전체 기록)
-        uint256 defaults; // 부도 (전체 기록)
-        uint256 outstanding; // 미결제 잔액 (전체 기록)
+        uint256 qualifiedCount; // number of qualified payments (up to 3 per creditor)
+        uint256 creditorCount; // number of creditors with a qualified payment
+        uint256 paidTotal; // total paid
+        uint256 paidCount; // number of payments
+        uint256 guaranteeSuccess; // successful guarantees
+        uint256 late; // late repayments (all records)
+        uint256 guarantorPaid; // guarantor payments (all records)
+        uint256 defaults; // defaults (all records)
+        uint256 outstanding; // outstanding balance (all records)
     }
 
-    // ---------------------------------------------------------------- 저장소
+    // ---------------------------------------------------------------- Storage
 
     uint256 public iouCount;
     mapping(uint256 => IOU) internal _ious;
     mapping(address => mapping(address => PairRecord)) internal _pair; // agent => creditor
     mapping(address => GlobalRecord) internal _global;
-    mapping(address => address[]) internal _creditorsOf; // agent가 기록을 가진 채권자 목록
+    mapping(address => address[]) internal _creditorsOf; // list of creditors the agent has a record with
     mapping(bytes32 => bool) public usedPaymentRef;
     mapping(bytes32 => bool) public usedTermsDigest;
 
-    // ---------------------------------------------------------------- 이벤트
+    // ---------------------------------------------------------------- Events
 
     event PrepaidRecorded(address indexed buyer, address indexed creditor, uint256 amount, bytes32 paymentRef);
     event IOUOpened(
@@ -130,7 +130,7 @@ contract CreditLedger {
     );
     event GuarantorDefaulted(uint256 indexed iouId, address indexed guarantor, address indexed creditor);
 
-    // ---------------------------------------------------------------- 오류
+    // ---------------------------------------------------------------- Errors
 
     error ZeroAddress();
     error ZeroAmount();
@@ -153,9 +153,9 @@ contract CreditLedger {
         dayLength = dayLength_;
     }
 
-    // ---------------------------------------------------------------- 기록 함수
+    // ---------------------------------------------------------------- Recording functions
 
-    /// @notice 선불 결제 완료를 기록한다. 기한 내 결제로 센다. 호출자가 채권자다.
+    /// @notice Records a completed prepayment. Counts as an on-time payment. The caller is the creditor.
     function recordPrepaid(address buyer, uint256 amount, bytes32 paymentRef) external {
         if (buyer == address(0)) revert ZeroAddress();
         if (buyer == msg.sender) revert SelfDealing();
@@ -165,7 +165,7 @@ contract CreditLedger {
         emit PrepaidRecorded(buyer, msg.sender, amount, paymentRef);
     }
 
-    /// @notice 외상을 연다. 구매자(와 보증인)의 EIP-712 서명을 검증한다. 호출자는 terms.creditor여야 한다.
+    /// @notice Opens an IOU. Verifies the buyer's (and guarantor's) EIP-712 signature. Caller must be terms.creditor.
     function openIOU(Terms calldata terms, bytes calldata buyerSig, bytes calldata guarantorSig)
         external
         returns (uint256 iouId)
@@ -210,8 +210,8 @@ contract CreditLedger {
         emit IOUOpened(iouId, terms.buyer, terms.creditor, terms.guarantor, terms.amount, dueAt);
     }
 
-    /// @notice 상환을 기록한다. 기한 내면 인정 결제, 유예 안이면 연체 1건과 결제 완료(기한 내 아님).
-    ///         유예가 지나면 상환으로 기록할 수 없고 부도 처리만 가능하다.
+    /// @notice Records a repayment. On time: a qualified payment. Within the grace period: one late repayment and a
+    ///         completed payment (not on time). After the grace period no repayment can be recorded, only a default.
     function recordRepayment(uint256 iouId, bytes32 paymentRef) external {
         IOU storage iou = _ious[iouId];
         if (iou.status != Status.Open) revert WrongStatus();
@@ -237,8 +237,8 @@ contract CreditLedger {
         emit Repaid(iouId, iou.buyer, iou.creditor, iou.amount, onTime, paymentRef);
     }
 
-    /// @notice 기한과 유예가 지난 미상환 외상을 부도 처리한다. 누구나 호출할 수 있다.
-    ///         보증인이 있으면 채무가 보증인에게 넘어간다.
+    /// @notice Marks an unrepaid IOU past its due date and grace period as defaulted. Anyone can call it.
+    ///         If there is a guarantor, the debt passes to the guarantor.
     function markDefault(uint256 iouId) external {
         IOU storage iou = _ious[iouId];
         if (iou.status != Status.Open) revert WrongStatus();
@@ -254,13 +254,13 @@ contract CreditLedger {
             gDue = block.timestamp + GUARANTOR_PAY_DAYS * dayLength;
             iou.guarantorDueAt = uint64(gDue);
             iou.status = Status.GuarantorDue;
-            // 보증인의 미결제 잔액은 그대로 남는다 (넘겨받은 채무).
+            // The guarantor's outstanding balance stays as it is (the debt it took over).
         }
 
         emit Defaulted(iouId, iou.buyer, iou.creditor, iou.guarantor, gDue);
     }
 
-    /// @notice 보증인의 대납을 기록한다. 대납 1건(감점). 결제 완료 가점에는 넣지 않는다.
+    /// @notice Records a guarantor payment: one guarantor payment (penalty), not added to the completed-payment bonus.
     function recordGuarantorPayment(uint256 iouId, bytes32 paymentRef) external {
         IOU storage iou = _ious[iouId];
         if (iou.status != Status.GuarantorDue) revert WrongStatus();
@@ -275,7 +275,7 @@ contract CreditLedger {
         emit GuarantorPaid(iouId, iou.guarantor, iou.creditor, iou.amount, paymentRef);
     }
 
-    /// @notice 보증인이 대납 기한을 넘기면 보증인을 부도 처리한다. 누구나 호출할 수 있다.
+    /// @notice Marks the guarantor as defaulted once the guarantor payment due date has passed. Anyone can call it.
     function markGuarantorDefault(uint256 iouId) external {
         IOU storage iou = _ious[iouId];
         if (iou.status != Status.GuarantorDue) revert WrongStatus();
@@ -288,28 +288,28 @@ contract CreditLedger {
         emit GuarantorDefaulted(iouId, iou.guarantor, iou.creditor);
     }
 
-    // ---------------------------------------------------------------- 조회
+    // ---------------------------------------------------------------- Views
 
     function getIOU(uint256 iouId) external view returns (IOU memory) {
         return _ious[iouId];
     }
 
-    /// @notice 본인 미상환 외상 + 보증 중인 미상환 외상 + 넘겨받고 대납하지 않은 채무.
+    /// @notice The agent's own unrepaid IOUs + unrepaid IOUs it guarantees + debts it took over and has not yet paid.
     function outstandingOf(address agent) external view returns (uint256) {
         return _global[agent].outstanding;
     }
 
-    /// @notice agent가 기록(결제 완료 또는 보증 성공)을 가진 모든 채권자.
+    /// @notice All creditors the agent has a record with (a completed payment or a successful guarantee).
     function creditorsOf(address agent) external view returns (address[] memory) {
         return _creditorsOf[agent];
     }
 
-    /// @notice 판매자 심사에 필요한 값. 가점 항목은 creditors 범위, 감점과 잔액은 전체 기록.
+    /// @notice Values a seller's assessment needs. Bonus items: within creditors. Penalties and balance: all records.
     function statsOf(address agent, address[] memory creditors) public view returns (Stats memory s) {
         uint256 n = creditors.length;
         for (uint256 i = 0; i < n; i++) {
             address c = creditors[i];
-            if (_seenBefore(creditors, i)) continue; // 같은 채권자를 두 번 세지 않는다
+            if (_seenBefore(creditors, i)) continue; // do not count the same creditor twice
             PairRecord storage p = _pair[agent][c];
             if (p.qualified > 0) {
                 s.qualifiedCount += p.qualified > PER_CREDITOR_CAP ? PER_CREDITOR_CAP : p.qualified;
@@ -326,12 +326,12 @@ contract CreditLedger {
         s.outstanding = g.outstanding;
     }
 
-    /// @notice 판매자 기준 점수. 가점은 creditors에 든 채권자의 기록만, 감점은 전체 기록.
+    /// @notice Seller-view score. Bonuses: only records of the creditors in creditors. Penalties: all records.
     function scoreOf(address agent, address[] calldata creditors) external view returns (uint256) {
         return _score(statsOf(agent, creditors));
     }
 
-    /// @notice 전체 기록 점수. 화면 비교용이다. 심사에 쓰면 가짜 채권자의 기록이 통한다.
+    /// @notice All-records score. For on-screen comparison. If used for assessment, a fake creditor's records count.
     function scoreAll(address agent) external view returns (uint256) {
         return _score(statsOf(agent, _creditorsOf[agent]));
     }
@@ -347,7 +347,7 @@ contract CreditLedger {
             );
     }
 
-    /// @notice 구매자와 보증인이 서명하는 EIP-712 다이제스트.
+    /// @notice EIP-712 digest signed by the buyer and the guarantor.
     function termsDigest(Terms calldata terms) public view returns (bytes32) {
         bytes32 structHash = keccak256(
             abi.encode(
@@ -364,7 +364,7 @@ contract CreditLedger {
         return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), structHash));
     }
 
-    // ---------------------------------------------------------------- 내부
+    // ---------------------------------------------------------------- Internal
 
     function _score(Stats memory s) internal pure returns (uint256) {
         uint256 plus = BASE_SCORE;
@@ -373,7 +373,7 @@ contract CreditLedger {
         plus += _min(150, 30 * s.guaranteeSuccess);
 
         uint256 minus = 60 * s.late + 80 * s.guarantorPaid + 300 * s.defaults;
-        if (2 * s.outstanding > s.paidTotal) minus += 50; // 미결제 잔액 > 누적 결제액 / 2
+        if (2 * s.outstanding > s.paidTotal) minus += 50; // outstanding balance > total paid / 2
 
         if (minus >= plus) return 0;
         return _min(1000, plus - minus);
@@ -409,13 +409,13 @@ contract CreditLedger {
         return false;
     }
 
-    /// @dev 65바이트 (r, s, v) 서명에서 서명자를 복원한다. 실패하면 0 주소.
+    /// @dev Recovers the signer from a 65-byte (r, s, v) signature. Zero address on failure.
     function _recover(bytes32 digest, bytes calldata sig) internal pure returns (address) {
         if (sig.length != 65) return address(0);
         bytes32 r = bytes32(sig[0:32]);
         bytes32 s = bytes32(sig[32:64]);
         uint8 v = uint8(sig[64]);
-        // 가변 서명(s가 위쪽 절반) 거부
+        // reject malleable signatures (s in the upper half)
         if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0) return address(0);
         if (v != 27 && v != 28) return address(0);
         return ecrecover(digest, v, r, s);

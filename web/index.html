@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>외상 장부</title>
+<title>OpenTab</title>
 <style>
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1b19; --muted: #6f6b63; --line: #e4e1d9;
@@ -57,7 +57,7 @@
   .stats b.bad { color: var(--red); }
   .elig { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; display: grid; gap: 5px; }
   .elig div { display: flex; gap: 10px; }
-  .elig .who { color: var(--muted); width: 3.6em; flex: none; }
+  .elig .who { color: var(--muted); width: 7em; flex: none; }
   .ok { color: var(--accent); font-weight: 600; }
   .no { color: var(--muted); }
   table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -84,28 +84,28 @@
 <main>
   <header>
     <div>
-      <h1>외상 장부</h1>
-      <div class="sub">AI 에이전트 사이의 후불 거래를 위한 공용 신용 기록</div>
+      <h1>OpenTab</h1>
+      <div class="sub">A shared credit record for pay-later trades between AI agents</div>
     </div>
-    <div class="meta" id="meta">불러오는 중…</div>
+    <div class="meta" id="meta">Loading…</div>
   </header>
 
   <div class="err" id="err"></div>
 
-  <h2>에이전트</h2>
+  <h2>Agents</h2>
   <div class="grid" id="agents"></div>
-  <div class="legend">판매자 기준 점수는 보수형·공격형 판매자의 기록만 가점에 반영합니다. 감점(연체, 대납, 부도)과 미결제 잔액은 전체 기록을 봅니다.</div>
+  <div class="legend">The seller-view score adds points only for records from the Conservative and Aggressive sellers. Deductions (late repayment, guarantor payment, default) and the outstanding balance look at all records.</div>
 
-  <h2>외상 목록</h2>
+  <h2>IOUs</h2>
   <div id="ious"></div>
 
-  <h2>최근 이벤트</h2>
+  <h2>Recent events</h2>
   <div class="events" id="events"></div>
   <div class="legend">
-    결제 기록 옆 표시: <span class="badge b-live">HSP 실제</span> 실제 HSP 결제,
-    <span class="badge b-mock">HSP 모의</span> 모의 실행(실제 결제 없음),
-    <span class="badge b-none">HSP 없음</span> HSP를 거치지 않은 기록,
-    <span class="badge b-unknown">확인 불가</span> 이 컴퓨터의 실행 로그에서 원문을 찾지 못함
+    Tags next to payment records: <span class="badge b-live">HSP live</span> a real HSP payment,
+    <span class="badge b-mock">HSP mock</span> a mock run (no real payment),
+    <span class="badge b-none">no HSP</span> a record that did not go through HSP,
+    <span class="badge b-unknown">unverified</span> raw text not found in the run logs on this computer
   </div>
 </main>
 
@@ -116,15 +116,15 @@ const usdc = (raw) => {
   const v = BigInt(raw), w = v / 1000000n, f = (v % 1000000n).toString().padStart(6, "0").replace(/0+$/, "");
   return w + (f ? "." + f : "");
 };
-const HSP = { live: ["b-live", "HSP 실제"], mock: ["b-mock", "HSP 모의"], none: ["b-none", "HSP 없음"], unknown: ["b-unknown", "확인 불가"] };
+const HSP = { live: ["b-live", "HSP live"], mock: ["b-mock", "HSP mock"], none: ["b-none", "no HSP"], unknown: ["b-unknown", "unverified"] };
 const badge = (tag) => `<span class="badge ${HSP[tag][0]}">${HSP[tag][1]}</span>`;
 
 function render(s) {
   const ex = s.chain.explorer;
   const addr = ex ? `<a href="${ex}/address/${esc(s.ledger)}" target="_blank" rel="noopener">${esc(s.ledger)}</a>` : esc(s.ledger);
   $("meta").innerHTML =
-    `<div>${badge(s.hspMode)} <span>현재 설정된 HSP 실행 방식</span></div>` +
-    `<div style="margin-top:6px">${esc(s.chain.name)} (chainId ${s.chain.id}) · 하루 = ${esc(s.dayLength)}초</div>` +
+    `<div>${badge(s.hspMode)} <span>HSP mode currently configured</span></div>` +
+    `<div style="margin-top:6px">${esc(s.chain.name)} (chainId ${s.chain.id}) · one day = ${esc(s.dayLength)} s</div>` +
     `<div class="mono">${addr}</div>`;
 
   $("agents").innerHTML = s.agents.map((a) => {
@@ -132,21 +132,21 @@ function render(s) {
     const elig = a.eligibility.map((e) =>
       `<div><span class="who">${esc(e.seller)}</span>` +
       (e.ok
-        ? `<span><span class="ok">외상 가능</span> · 한도 ${usdc(e.limit)} USDC · 가용 ${usdc(e.available)} USDC · 기한 ${e.termDays}일</span>`
+        ? `<span><span class="ok">Credit available</span> · limit ${usdc(e.limit)} USDC · available ${usdc(e.available)} USDC · term ${e.termDays} day${e.termDays === 1 ? "" : "s"}</span>`
         : `<span class="no">${esc(e.text)}</span>`) + `</div>`).join("");
     return `<div class="card">
-      <h3>에이전트 ${esc(a.name)} <span class="mono">${esc(a.address.slice(0, 6))}…${esc(a.address.slice(-4))}</span></h3>
+      <h3>Agent ${esc(a.name)} <span class="mono">${esc(a.address.slice(0, 6))}…${esc(a.address.slice(-4))}</span></h3>
       <div class="scores">
-        <div class="score"><div class="label">판매자 기준 점수</div><div class="num">${a.scoreSeller}</div><div class="bar"><i style="width:${a.scoreSeller / 10}%"></i></div></div>
-        <div class="score secondary"><div class="label">전체 기록 점수</div><div class="num">${a.scoreAll}</div><div class="bar"><i style="width:${a.scoreAll / 10}%"></i></div></div>
+        <div class="score"><div class="label">Seller-view score</div><div class="num">${a.scoreSeller}</div><div class="bar"><i style="width:${a.scoreSeller / 10}%"></i></div></div>
+        <div class="score secondary"><div class="label">All-records score</div><div class="num">${a.scoreAll}</div><div class="bar"><i style="width:${a.scoreAll / 10}%"></i></div></div>
       </div>
-      ${diff > 0 ? `<div class="gap">신뢰 목록 밖 채권자의 기록으로 생긴 가점 ${diff}점은 판매자 심사에 반영되지 않습니다.</div>` : ""}
+      ${diff > 0 ? `<div class="gap">The ${diff} points added by records from creditors outside the trusted list do not count in the sellers' assessment.</div>` : ""}
       <div class="stats">
-        <div>누적 결제액<b>${usdc(st.paidTotal)} USDC</b></div>
-        <div>미결제 잔액<b>${usdc(st.outstanding)} USDC</b></div>
-        <div>연체<b class="${st.late ? "bad" : ""}">${st.late}건</b></div>
-        <div>보증 대납<b class="${st.guarantorPaid ? "bad" : ""}">${st.guarantorPaid}건</b></div>
-        <div>부도<b class="${st.defaults ? "bad" : ""}">${st.defaults}건</b></div>
+        <div>Total paid<b>${usdc(st.paidTotal)} USDC</b></div>
+        <div>Outstanding balance<b>${usdc(st.outstanding)} USDC</b></div>
+        <div>Late<b class="${st.late ? "bad" : ""}">${st.late}</b></div>
+        <div>Guarantor payments<b class="${st.guarantorPaid ? "bad" : ""}">${st.guarantorPaid}</b></div>
+        <div>Defaults<b class="${st.defaults ? "bad" : ""}">${st.defaults}</b></div>
       </div>
       <div class="elig">${elig}</div>
     </div>`;
@@ -156,30 +156,30 @@ function render(s) {
   const due = (i) => {
     if (i.status === "Open") {
       const left = (Number(i.dueAt) - now) / day;
-      if (left >= 0) return `기한까지 ${left.toFixed(1)}일`;
-      return left > -1 ? `기한 지남 · 유예 ${(1 + left).toFixed(1)}일 남음` : "유예 지남 · 부도 처리 가능";
+      if (left >= 0) return `due in ${left.toFixed(1)} days`;
+      return left > -1 ? `past due · ${(1 + left).toFixed(1)} days of grace left` : "grace period over · can be marked as defaulted";
     }
     if (i.status === "GuarantorDue") {
       const left = (Number(i.guarantorDueAt) - now) / day;
-      return left >= 0 ? `대납 기한까지 ${left.toFixed(1)}일` : "대납 기한 지남";
+      return left >= 0 ? `guarantor payment due in ${left.toFixed(1)} days` : "guarantor payment past due";
     }
     return "—";
   };
   $("ious").innerHTML = s.ious.length
-    ? `<table><thead><tr><th>번호</th><th>구매자</th><th>판매자</th><th>금액</th><th>상태</th><th>기한</th><th>보증인</th></tr></thead><tbody>` +
+    ? `<table><thead><tr><th>No.</th><th>Buyer</th><th>Seller</th><th>Amount</th><th>Status</th><th>Due</th><th>Guarantor</th></tr></thead><tbody>` +
       s.ious.map((i) => `<tr><td class="num">#${esc(i.id)}</td><td>${esc(i.buyer)}</td><td>${esc(i.creditor)}</td><td class="num">${usdc(i.amount)} USDC</td>` +
-        `<td class="st-${esc(i.status)}"><b>${esc(i.statusKo)}</b></td><td>${due(i)}</td><td>${i.guarantor ? esc(i.guarantor) : "—"}</td></tr>`).join("") +
+        `<td class="st-${esc(i.status)}"><b>${esc(i.statusLabel)}</b></td><td>${due(i)}</td><td>${i.guarantor ? esc(i.guarantor) : "—"}</td></tr>`).join("") +
       `</tbody></table>`
-    : `<div class="events"><div class="empty">아직 외상이 없습니다.</div></div>`;
+    : `<div class="events"><div class="empty">No IOUs yet.</div></div>`;
 
   $("events").innerHTML = s.events.length
     ? s.events.map((e) => {
         const t = new Date(Number(e.ts) * 1000).toLocaleTimeString("en-GB", { hour12: false });
         const text = ex ? `<a href="${ex}/tx/${esc(e.tx)}" target="_blank" rel="noopener">${esc(e.text)}</a>` : esc(e.text);
-        const tag = e.name === "IOUOpened" ? `<span class="badge b-credit">외상</span>` : e.hsp ? `<span title="${esc(e.refRaw ?? "")}">${badge(e.hsp)}</span>` : "";
+        const tag = e.name === "IOUOpened" ? `<span class="badge b-credit">credit</span>` : e.hsp ? `<span title="${esc(e.refRaw ?? "")}">${badge(e.hsp)}</span>` : "";
         return `<div class="ev k-${esc(e.kind)}"><time>${t}</time><div><span class="dot"></span>${text}</div><div>${tag}</div></div>`;
       }).join("")
-    : `<div class="empty">${esc(s.eventsNote || "아직 기록이 없습니다.")}</div>`;
+    : `<div class="empty">${esc(s.eventsNote || "No records yet.")}</div>`;
 }
 
 async function tick() {
@@ -190,11 +190,11 @@ async function tick() {
     $("err").style.display = "none";
     render(data);
   } catch (e) {
-    $("err").textContent = "장부를 읽지 못했습니다: " + e.message;
+    $("err").textContent = "Could not read the ledger: " + e.message;
     $("err").style.display = "block";
   }
 }
-// 응답을 받은 뒤에 다음 요청을 예약한다 (느린 RPC에서 요청이 겹치지 않게)
+// The next request is scheduled only after the response arrives (so that requests do not overlap on a slow RPC)
 (async function loop() {
   await tick();
   setTimeout(loop, 2000);

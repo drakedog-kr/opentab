@@ -1,13 +1,13 @@
 /**
- * 장면 5: B가 A의 보증으로 보수형에 2 USDC 외상 → 기한과 유예 경과 → 부도 → A가 대납 (HSP 1건).
- * 결과: B 200점, A 620점. A는 보수형에서 자격을 잃고 공격형에서는 유지한다.
+ * Scene 5: B opens a 2 USDC IOU with Conservative on A's guarantee → the term and the grace period pass → default → A makes the guarantor payment (1 HSP payment).
+ * Result: B at 200 points, A at 620 points. A loses eligibility with Conservative and keeps it with Aggressive.
  */
 import { banner } from "../agents/src/log.js";
 import { USDC } from "../agents/src/policy.js";
 import { BASIC, isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function scene5(w: World) {
-  banner("장면 5: 보증으로 외상을 받고, 부도가 나면 보증인이 대납한다");
+  banner("Scene 5: Credit is given on a guarantee, and on default the guarantor pays the debt");
   const q0 = await w.B.requestCredit(w.refs.conservative, "basic");
   w.expectDecision(q0, { kind: "reject_score", score: 500 });
 
@@ -24,19 +24,19 @@ export async function scene5(w: World) {
   const credit = await w.B.acceptCredit(w.refs.conservative, q, guarantor);
   await w.expectScore(w.A, { seller: 700, outstanding: BASIC });
   await w.expectScore(w.B, { seller: 450, outstanding: BASIC });
-  await w.summary("장면 5 외상 개설 후");
+  await w.summary("Scene 5, after the IOU is opened");
 
-  // B는 갚지 않는다. 기한(1일)과 유예(1일)가 지난다.
+  // B does not repay. The term (1 day) and the grace period (1 day) pass.
   await w.passDays(2);
   const swept = await w.conservative.sweep();
-  if (!swept.defaulted.includes(BigInt(credit.iouId))) throw new Error(`외상 #${credit.iouId}가 부도 처리되지 않았습니다.`);
-  // 보증인 A가 청구를 받아 대납을 마칠 때까지 기다린다
+  if (!swept.defaulted.includes(BigInt(credit.iouId))) throw new Error(`IOU #${credit.iouId} was not marked as defaulted.`);
+  // Wait until guarantor A has received the claim and finished the guarantor payment
   await w.A.whenIdle();
 
   await w.expectScore(w.B, { seller: 200, all: 400, outstanding: 0n });
   await w.expectScore(w.A, { seller: 620, outstanding: 0n });
 
-  // 이후: A는 보수형에서 자격 상실, 공격형에서는 유지. B는 부도 이력으로 선불만 가능.
+  // Afterwards: A loses eligibility with Conservative and keeps it with Aggressive. B, with a default on record, can only prepay.
   w.expectDecision(await w.A.requestCredit(w.refs.conservative, "basic"), { kind: "reject_score", score: 620 });
   w.expectDecision(await w.A.requestCredit(w.refs.aggressive, "basic"), { kind: "approve", score: 620, limit: 8n * USDC, termDays: 7 });
   w.expectDecision(await w.B.requestCredit(w.refs.aggressive, "basic"), { kind: "reject_default", score: 200 });

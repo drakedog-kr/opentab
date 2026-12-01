@@ -1,18 +1,18 @@
 /**
- * 장부 화면 서버. 컨트랙트를 읽기만 한다 (쓰기 없음, 키로 서명하지 않음).
+ * Server for the ledger view. It only reads the contract (no writes, nothing is signed with a key).
  *
  *   npm run web      # http://127.0.0.1:4300
  *
- * HSP 실행이 실제인지 모의인지는 runs/*.jsonl 로그의 paymentRef 원문으로 구분한다.
- * 원문을 찾지 못한 기록은 "확인 불가"로 표시한다 (지어내지 않는다).
+ * Whether an HSP payment was live or mock is told from the raw paymentRef text in the runs/*.jsonl logs.
+ * A record whose raw text is not found is shown as "unverified" (nothing is made up).
  */
 import "dotenv/config";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { keccak256, toHex, type Address } from "viem";
-import { IOU_STATUS_KO, Ledger, ZERO_ADDRESS, sameAddr } from "../agents/src/ledger.js";
+import { IOU_STATUS_LABEL, Ledger, ZERO_ADDRESS, sameAddr } from "../agents/src/ledger.js";
 import { ledgerAbi } from "../agents/src/ledgerAbi.js";
 import { jsonSafe } from "../agents/src/log.js";
 import { AGGRESSIVE, CONSERVATIVE, creditLimit, meetsBar, type SellerPolicy, type Stats } from "../agents/src/policy.js";
@@ -24,7 +24,7 @@ const EXPLORERS: Record<number, string> = { 133: "https://testnet-explorer.hskch
 
 let cached: { key: string; ledger: Ledger } | undefined;
 
-/** .env 또는 데모가 남긴 상태 파일에서 장부 위치를 찾는다 */
+/** Finds where the ledger is from .env or from the state file the demo left behind */
 async function resolveLedger(): Promise<Ledger> {
   let rpcUrl = process.env.LEDGER_RPC_URL?.trim() ?? "";
   let address = process.env.LEDGER_ADDRESS?.trim() ?? "";
@@ -36,7 +36,7 @@ async function resolveLedger(): Promise<Ledger> {
     }
   }
   if (!rpcUrl || !address) {
-    throw new Error("장부를 찾지 못했습니다. .env에 LEDGER_RPC_URL과 LEDGER_ADDRESS를 넣거나, 외부 anvil에 데모를 먼저 실행하세요.");
+    throw new Error("Ledger not found. Put LEDGER_RPC_URL and LEDGER_ADDRESS in .env, or run the demo against an external anvil first.");
   }
   const key = `${rpcUrl}|${address}`;
   if (cached?.key !== key) cached = { key, ledger: await Ledger.connect(rpcUrl, address as Address) };
@@ -45,24 +45,34 @@ async function resolveLedger(): Promise<Ledger> {
 
 type HspTag = "live" | "mock" | "none" | "unknown";
 
-/** runs/*.jsonl에서 paymentRef 해시 -> 원문을 모은다 */
+/** Per-file cache of the payment references found in a run log, keyed by file name and invalidated by size. */
+const refCache = new Map<string, { size: number; refs: Array<[string, string]> }>();
+
+/** Collects paymentRef hash -> raw text from runs/*.jsonl */
 function paymentRefs(): Map<string, string> {
   const map = new Map<string, string>();
   if (!existsSync("runs")) return map;
-  const files = readdirSync("runs")
-    .filter((f) => f.endsWith(".jsonl"))
-    .sort()
-    .slice(-20);
-  for (const f of files) {
-    for (const line of readFileSync(path.join("runs", f), "utf8").split("\n")) {
-      if (!line.includes("payment_ref_raw")) continue;
-      try {
-        const raw = JSON.parse(line).payment_ref_raw;
-        if (typeof raw === "string") map.set(keccak256(toHex(raw)).toLowerCase(), raw);
-      } catch {
-        /* 깨진 줄은 건너뛴다 */
+  // Every run log is read, not only the newest ones: an older live run must not lose its tags
+  // just because later runs (tests included) wrote more log files.
+  for (const f of readdirSync("runs").filter((x) => x.endsWith(".jsonl"))) {
+    const file = path.join("runs", f);
+    const size = statSync(file).size;
+    let hit = refCache.get(f);
+    if (!hit || hit.size !== size) {
+      const refs: Array<[string, string]> = [];
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        if (!line.includes("payment_ref_raw")) continue;
+        try {
+          const raw = JSON.parse(line).payment_ref_raw;
+          if (typeof raw === "string") refs.push([keccak256(toHex(raw)).toLowerCase(), raw]);
+        } catch {
+          /* skip broken lines */
+        }
       }
+      hit = { size, refs };
+      refCache.set(f, hit);
     }
+    for (const [hash, raw] of hit.refs) map.set(hash, raw);
   }
   return map;
 }
@@ -76,17 +86,17 @@ function tagOf(raw: string | undefined): HspTag {
 }
 
 function eligibility(policy: SellerPolicy, stats: Stats, score: number) {
-  if (stats.defaults > 0) return { seller: policy.name, ok: false, text: "선불만 가능 (부도 이력)" };
+  if (stats.defaults > 0) return { seller: policy.name, ok: false, text: "Prepaid only (default on record)" };
   if (!meetsBar(policy, stats, score)) {
-    const why = score < policy.minScore ? `점수 ${score} < ${policy.minScore}` : "연체 이력";
-    return { seller: policy.name, ok: false, text: `외상 불가 (${why}). 선불 또는 보증` };
+    const why = score < policy.minScore ? `score ${score} < ${policy.minScore}` : "late repayment on record";
+    return { seller: policy.name, ok: false, text: `No credit (${why}). Prepay or bring a guarantor` };
   }
   const limit = creditLimit(policy, stats);
   const available = limit - stats.outstanding;
   return {
     seller: policy.name,
     ok: true,
-    text: `외상 가능`,
+    text: `Credit available`,
     limit,
     available: available > 0n ? available : 0n,
     termDays: policy.termDays,
@@ -94,18 +104,18 @@ function eligibility(policy: SellerPolicy, stats: Stats, score: number) {
 }
 
 /**
- * 이벤트를 배포 블록부터 조금씩 읽어 쌓아 둔다.
- * 공개 RPC는 넓은 범위를 한 번에 물으면 결과를 빠뜨리므로 2000블록씩 나눠 읽는다.
+ * Reads the events a little at a time from the deploy block on and keeps them.
+ * Public RPCs drop results when asked for a wide range at once, so the range is read 2000 blocks at a time.
  */
 const CHUNK = 2000n;
 const MAX_CHUNKS_PER_POLL = 25n;
 let scan: { key: string; next: bigint; logs: any[] } | undefined;
-/** 블록 시각은 바뀌지 않으므로 계속 들고 있는다 */
+/** Block timestamps never change, so they are kept for good */
 const blockTs = new Map<string, bigint>();
 
 function deployBlock(ledger: Ledger): bigint | undefined {
   if (process.env.LEDGER_FROM_BLOCK) return BigInt(process.env.LEDGER_FROM_BLOCK);
-  // forge가 남긴 배포 기록에서 이 장부의 배포 블록을 찾는다
+  // Find this ledger's deploy block in the deployment record forge left behind
   const file = path.join("contracts", "broadcast", "Deploy.s.sol", String(ledger.chainId), "run-latest.json");
   if (!existsSync(file)) return undefined;
   try {
@@ -141,9 +151,9 @@ async function buildState() {
   const names: Array<[string, string]> = [
     [w.A.address, "A"],
     [w.B.address, "B"],
-    [w.conservative.address, "보수형 판매자"],
-    [w.aggressive.address, "공격형 판매자"],
-    [w.fake.address, "가짜 판매자"],
+    [w.conservative.address, "Conservative seller"],
+    [w.aggressive.address, "Aggressive seller"],
+    [w.fake.address, "Fake seller"],
   ];
   const nameOf = (a: string) => names.find(([x]) => sameAddr(x, a))?.[1] ?? `${a.slice(0, 6)}…${a.slice(-4)}`;
 
@@ -167,7 +177,7 @@ async function buildState() {
     }),
   );
 
-  // 이벤트
+  // events
   const refs = paymentRefs();
   let events: unknown[] = [];
   let eventsNote = "";
@@ -186,31 +196,31 @@ async function buildState() {
       let kind = "info";
       switch (l.eventName) {
         case "PrepaidRecorded":
-          text = `${nameOf(a.creditor)}가 ${nameOf(a.buyer)}의 선불 결제 ${usdc(a.amount)}를 기록`;
+          text = `${nameOf(a.creditor)} recorded a prepayment of ${usdc(a.amount)} by ${nameOf(a.buyer)}`;
           kind = "pay";
           break;
         case "IOUOpened":
           text =
-            `외상 #${a.iouId} 개설: ${nameOf(a.buyer)} → ${nameOf(a.creditor)} ${usdc(a.amount)}` +
-            (sameAddr(a.guarantor, ZERO_ADDRESS) ? "" : `, 보증인 ${nameOf(a.guarantor)}`);
+            `IOU #${a.iouId} opened: ${nameOf(a.buyer)} → ${nameOf(a.creditor)} ${usdc(a.amount)}` +
+            (sameAddr(a.guarantor, ZERO_ADDRESS) ? "" : `, guarantor ${nameOf(a.guarantor)}`);
           kind = "credit";
           break;
         case "Repaid":
-          text = `외상 #${a.iouId} 상환: ${nameOf(a.buyer)} → ${nameOf(a.creditor)} ${usdc(a.amount)} (${a.onTime ? "기한 내" : "연체"})`;
+          text = `IOU #${a.iouId} repaid: ${nameOf(a.buyer)} → ${nameOf(a.creditor)} ${usdc(a.amount)} (${a.onTime ? "on time" : "late"})`;
           kind = a.onTime ? "pay" : "warn";
           break;
         case "Defaulted":
           text =
-            `외상 #${a.iouId} 부도: ${nameOf(a.buyer)}` +
-            (sameAddr(a.guarantor, ZERO_ADDRESS) ? "" : `. 채무가 보증인 ${nameOf(a.guarantor)}에게 넘어감`);
+            `IOU #${a.iouId} defaulted: ${nameOf(a.buyer)}` +
+            (sameAddr(a.guarantor, ZERO_ADDRESS) ? "" : `. The debt passes to guarantor ${nameOf(a.guarantor)}`);
           kind = "bad";
           break;
         case "GuarantorPaid":
-          text = `외상 #${a.iouId} 보증인 대납: ${nameOf(a.guarantor)} → ${nameOf(a.creditor)} ${usdc(a.amount)}`;
+          text = `IOU #${a.iouId} guarantor payment: ${nameOf(a.guarantor)} → ${nameOf(a.creditor)} ${usdc(a.amount)}`;
           kind = "warn";
           break;
         case "GuarantorDefaulted":
-          text = `외상 #${a.iouId} 보증인 부도: ${nameOf(a.guarantor)}`;
+          text = `IOU #${a.iouId} guarantor defaulted: ${nameOf(a.guarantor)}`;
           kind = "bad";
           break;
       }
@@ -226,7 +236,7 @@ async function buildState() {
       };
     });
   } catch (e) {
-    eventsNote = `이벤트를 읽지 못했습니다: ${(e as Error).message.split("\n")[0]}`;
+    eventsNote = `Could not read the events: ${(e as Error).message.split("\n")[0]}`;
   }
 
   return {
@@ -244,7 +254,7 @@ async function buildState() {
         guarantor: sameAddr(i.guarantor, ZERO_ADDRESS) ? null : nameOf(i.guarantor),
         amount: i.amount,
         status: i.status,
-        statusKo: IOU_STATUS_KO[i.status],
+        statusLabel: IOU_STATUS_LABEL[i.status],
         dueAt: i.dueAt,
         guarantorDueAt: i.guarantorDueAt,
       }))
@@ -254,7 +264,7 @@ async function buildState() {
   };
 }
 
-/** 화면이 2초마다 묻는다. 느린 RPC에서 요청이 쌓이지 않게 한 번에 하나만 만들고 잠깐 재사용한다 */
+/** The page asks every 2 seconds. So that requests do not pile up on a slow RPC, only one state is built at a time and it is reused for a moment */
 let building: Promise<string> | undefined;
 let lastState: { at: number; body: string } | undefined;
 function stateJson(): Promise<string> {
@@ -291,5 +301,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`장부 화면: http://127.0.0.1:${PORT}  (컨트랙트 읽기 전용)`);
+  console.log(`Ledger view: http://127.0.0.1:${PORT}  (reads the contract only)`);
 });

@@ -1,5 +1,5 @@
 /**
- * CreditLedger 컨트랙트 읽기/쓰기.
+ * Reads from and writes to the CreditLedger contract.
  */
 import {
   createPublicClient,
@@ -29,7 +29,7 @@ export interface Terms {
   sigDeadline: bigint;
 }
 
-/** HTTP로 주고받을 때의 모양 (bigint는 문자열) */
+/** Shape used when sent over HTTP (bigint as string) */
 export interface TermsWire {
   buyer: string;
   creditor: string;
@@ -83,14 +83,14 @@ export const IOU_STATUS = [
 ] as const;
 export type IouStatus = (typeof IOU_STATUS)[number];
 
-export const IOU_STATUS_KO: Record<IouStatus, string> = {
-  None: "없음",
-  Open: "미상환",
-  Repaid: "상환 완료",
-  Defaulted: "부도",
-  GuarantorDue: "부도, 보증인 대납 대기",
-  GuarantorPaid: "보증인 대납 완료",
-  GuarantorDefaulted: "보증인 부도",
+export const IOU_STATUS_LABEL: Record<IouStatus, string> = {
+  None: "none",
+  Open: "open",
+  Repaid: "repaid",
+  Defaulted: "defaulted",
+  GuarantorDue: "defaulted, awaiting guarantor payment",
+  GuarantorPaid: "paid by guarantor",
+  GuarantorDefaulted: "guarantor defaulted",
 };
 
 export interface Iou {
@@ -142,7 +142,7 @@ export class Ledger {
   static async connect(rpcUrl: string, address: Address): Promise<Ledger> {
     const { chain, pub } = await Ledger.chainOf(rpcUrl);
     const code = await pub.getCode({ address });
-    if (!code || code === "0x") throw new Error(`${address}에 컨트랙트가 없습니다 (chainId ${chain.id}).`);
+    if (!code || code === "0x") throw new Error(`There is no contract at ${address} (chainId ${chain.id}).`);
     return new Ledger(rpcUrl, address, chain, pub);
   }
 
@@ -151,11 +151,11 @@ export class Ledger {
     const wallet = createWalletClient({ account: deployer, chain, transport: http(rpcUrl) });
     const hash = await wallet.deployContract({ abi: ledgerAbi, bytecode: ledgerBytecode as Hex, args: [dayLength] });
     const receipt = await pub.waitForTransactionReceipt({ hash });
-    if (!receipt.contractAddress) throw new Error("배포 실패: 컨트랙트 주소가 없습니다.");
+    if (!receipt.contractAddress) throw new Error("Deployment failed: there is no contract address.");
     return new Ledger(rpcUrl, receipt.contractAddress, chain, pub);
   }
 
-  // ---------------------------------------------------------------- 읽기
+  // ---------------------------------------------------------------- Reads
 
   private read<T>(functionName: string, args: readonly unknown[] = []): Promise<T> {
     return this.pub.readContract({ address: this.address, abi: ledgerAbi, functionName, args } as any) as Promise<T>;
@@ -202,18 +202,18 @@ export class Ledger {
     for (let i = 1n; i <= n; i++) out.push(await this.getIOU(i));
     return out;
   }
-  /** 체인의 현재 시각 (최신 블록 타임스탬프) */
+  /** Current time on the chain (latest block timestamp) */
   async now(): Promise<bigint> {
     return (await this.pub.getBlock({ blockTag: "latest" })).timestamp;
   }
 
-  // ---------------------------------------------------------------- 서명
+  // ---------------------------------------------------------------- Signing
 
   domain() {
     return { name: "CreditLedger", version: "1", chainId: this.chain.id, verifyingContract: this.address } as const;
   }
 
-  /** 외상 약정에 EIP-712로 서명한다 (구매자와 보증인이 같은 약정에 서명). */
+  /** Signs the IOU terms with EIP-712 (the buyer and the guarantor sign the same terms). */
   signTerms(account: LocalAccount, terms: Terms): Promise<Hex> {
     return account.signTypedData({
       domain: this.domain(),
@@ -223,16 +223,16 @@ export class Ledger {
     });
   }
 
-  // ---------------------------------------------------------------- 쓰기
+  // ---------------------------------------------------------------- Writes
 
-  /** account 명의로 기록을 올리는 핸들 */
+  /** A handle that writes records in the name of account */
   as(account: LocalAccount): LedgerWriter {
     return new LedgerWriter(this, account);
   }
 
-  /** anvil에서만: 시간을 앞으로 돌린다 */
+  /** anvil only: moves time forward */
   async increaseTime(seconds: number): Promise<void> {
-    if (!this.isAnvil) throw new Error("increaseTime은 anvil에서만 쓸 수 있습니다.");
+    if (!this.isAnvil) throw new Error("increaseTime can only be used on anvil.");
     await this.pub.request({ method: "evm_increaseTime", params: [seconds] } as any);
     await this.pub.request({ method: "evm_mine", params: [] } as any);
   }
@@ -247,7 +247,7 @@ export class LedgerWriter {
     this.wallet = createWalletClient({ account, chain: ledger.chain, transport: http(ledger.rpcUrl) });
   }
 
-  /** 같은 지갑의 트랜잭션은 한 번에 하나씩 보낸다 (동시에 보내면 nonce가 겹친다) */
+  /** Transactions from the same wallet are sent one at a time (sent at the same time, their nonces collide) */
   private queue: Promise<unknown> = Promise.resolve();
 
   private sendTx(functionName: string, args: readonly unknown[]) {
@@ -257,7 +257,7 @@ export class LedgerWriter {
   }
 
   private async sendTxNow(functionName: string, args: readonly unknown[]) {
-    // 먼저 시뮬레이션해서 revert 사유를 받는다
+    // Simulate first to get the revert reason
     const { request } = await this.ledger.pub.simulateContract({
       account: this.account,
       address: this.ledger.address,
@@ -267,7 +267,7 @@ export class LedgerWriter {
     } as any);
     const hash = await this.wallet.writeContract(request as any);
     const receipt = await this.ledger.pub.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error(`${functionName} 트랜잭션 실패: ${hash}`);
+    if (receipt.status !== "success") throw new Error(`${functionName} transaction failed: ${hash}`);
     return { hash, receipt };
   }
 
@@ -282,7 +282,7 @@ export class LedgerWriter {
   async openIOU(terms: Terms, buyerSig: Hex, guarantorSig: Hex = "0x"): Promise<{ hash: Hex; iouId: bigint }> {
     const { hash, receipt } = await this.sendTx("openIOU", [terms, buyerSig, guarantorSig]);
     const [opened] = parseEventLogs({ abi: ledgerAbi, eventName: "IOUOpened", logs: receipt.logs });
-    if (!opened) throw new Error("IOUOpened 이벤트를 찾지 못했습니다.");
+    if (!opened) throw new Error("The IOUOpened event was not found.");
     return { hash, iouId: (opened.args as { iouId: bigint }).iouId };
   }
 

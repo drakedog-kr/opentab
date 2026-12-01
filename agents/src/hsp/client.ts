@@ -1,9 +1,9 @@
 /**
- * HSP(HashKey Settlement Platform) MCP 도구 8개를 그대로 감싸는 인터페이스.
- * live와 mock이 같은 인터페이스를 구현한다.
+ * Interface that wraps the 8 HSP (HashKey Settlement Platform) MCP tools as they are.
+ * live and mock implement the same interface.
  *
- * 인자를 추측하지 않는다. 각 도구의 입력 스키마를 먼저 조회하고(inputSchema),
- * buildArgs()가 그 스키마에 있는 필드만 골라 넣는다. 필수 필드가 비면 호출 전에 실패한다.
+ * Arguments are never guessed. Each tool's input schema is queried first (inputSchema),
+ * and buildArgs() picks only the fields in that schema. If a required field is empty, it fails before the call.
  */
 
 export type Json = Record<string, unknown>;
@@ -29,9 +29,9 @@ export interface ToolSchema {
 }
 
 export interface HspClient {
-  /** 실제 실행인지 모의 실행인지. 로그, 화면, README에서 구분해 표시한다. */
+  /** Whether this is a live run or a mock run. Logs, the UI and the README mark which one it is. */
   readonly mode: "live" | "mock";
-  /** 접속 후 조회한 도구의 입력 스키마 */
+  /** Input schema of the tool, queried after connecting */
   inputSchema(tool: HspTool): ToolSchema;
   call(tool: HspTool, args: Json): Promise<Json>;
 
@@ -51,7 +51,7 @@ export class HspError extends Error {
   constructor(
     message: string,
     readonly tool: string,
-    /** HSP 오류 코드 (예: 30043 = 견적 만료). 알 수 없으면 undefined */
+    /** HSP error code (e.g. 30043 = quote expired). undefined when unknown */
     readonly code?: number,
     readonly detail?: unknown,
   ) {
@@ -60,10 +60,10 @@ export class HspError extends Error {
   }
 }
 
-/** 견적 만료. prepare_payment부터 다시 한다. */
+/** Quote expired. Start again from prepare_payment. */
 export const HSP_ERR_QUOTE_EXPIRED = 30043;
 
-/** 8개 도구 메서드를 call() 하나로 구현하는 공통 뼈대 */
+/** Shared skeleton that implements the 8 tool methods with a single call() */
 export abstract class BaseHspClient implements HspClient {
   abstract readonly mode: "live" | "mock";
   abstract inputSchema(tool: HspTool): ToolSchema;
@@ -97,8 +97,8 @@ export abstract class BaseHspClient implements HspClient {
 }
 
 /**
- * 스키마에 있는 필드만 후보 값에서 골라 인자를 만든다.
- * 필수 필드에 넣을 값이 없으면 스키마를 보여주며 실패한다 (추측해서 채우지 않는다).
+ * Builds the arguments by picking from the candidate values only the fields in the schema.
+ * If there is no value for a required field, it fails and shows the schema (nothing is filled in by guessing).
  */
 export function buildArgs(tool: HspTool, schema: ToolSchema, candidates: Json): Json {
   const props = Object.keys(schema.properties ?? {});
@@ -110,7 +110,7 @@ export function buildArgs(tool: HspTool, schema: ToolSchema, candidates: Json): 
   const missing = (schema.required ?? []).filter((k) => !(k in args));
   if (missing.length > 0) {
     throw new HspError(
-      `${tool}: 필수 인자 ${missing.join(", ")}에 넣을 값이 없습니다. 스키마: ${JSON.stringify(schema)}`,
+      `${tool}: required arguments without a value: ${missing.join(", ")}. Schema: ${JSON.stringify(schema)}`,
       tool,
       undefined,
       { missing, schema, have: Object.keys(candidates) },
@@ -119,16 +119,16 @@ export function buildArgs(tool: HspTool, schema: ToolSchema, candidates: Json): 
   return args;
 }
 
-/** 응답에서 필드를 꺼낸다. 없으면 응답 전체를 보여주며 실패한다. */
+/** Takes a field out of the response. If it is missing, fails and shows the whole response. */
 export function pick<T = unknown>(tool: string, res: Json, key: string): T {
   const v = res[key];
   if (v === undefined || v === null) {
-    throw new HspError(`${tool}: 응답에 ${key}가 없습니다. 응답: ${JSON.stringify(res)}`, tool, undefined, res);
+    throw new HspError(`${tool}: the response has no ${key}. Response: ${JSON.stringify(res)}`, tool, undefined, res);
   }
   return v as T;
 }
 
-/** 결제 상태. payment-finalized만 확정이다. payment-safe는 확정이 아니다. */
+/** Payment statuses. Only payment-finalized counts as finalized. payment-safe does not. */
 export const PAYMENT_STATUS_ORDER = [
   "payment-submitted",
   "payment-verified",
@@ -138,7 +138,7 @@ export const PAYMENT_STATUS_ORDER = [
 ] as const;
 export const FINAL_STATUS = "payment-finalized";
 
-// ---------------------------------------------------------------- 결제 토큰 (get_chain_config)
+// ---------------------------------------------------------------- payment token (get_chain_config)
 
 export interface ChainToken {
   address: string;
@@ -146,7 +146,7 @@ export interface ChainToken {
   decimals: number;
   symbol: string;
   name?: string;
-  /** eip3009 또는 permit2 */
+  /** eip3009 or permit2 */
   payment_protocol: string;
   permit2_spender?: string;
   version?: string;
@@ -164,13 +164,13 @@ export interface PayToken {
   network: ChainNetwork;
 }
 
-/** 주최 측 안내의 결제용 테스트 토큰: Ethereum Sepolia의 Circle 테스트 USDC */
+/** Test token for payments from the organizers' guide: Circle test USDC on Ethereum Sepolia */
 export const DEFAULT_PAY_CHAIN_ID = 11155111;
 export const DEFAULT_PAY_TOKEN = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
 
 /**
- * get_chain_config 응답에서 결제에 쓸 토큰을 고른다.
- * 네트워크, 토큰 주소, 소수 자릿수, 결제 방식은 이 응답의 값을 쓴다. 응답에 없는 토큰이면 실패한다.
+ * Picks the token to pay with from the get_chain_config response.
+ * The network, token address, decimals and payment protocol are taken from this response. Fails if the token is not in the response.
  */
 export function selectPayToken(
   config: Json,
@@ -185,14 +185,14 @@ export function selectPayToken(
   if (!token || !network) {
     const enabled = tokens.map((t) => `${t.symbol}@${t.chain_id}(${t.address})`).join(", ");
     throw new HspError(
-      `get_chain_config에 결제 토큰이 없습니다: chain ${chainId}, ${address}. 사용 가능한 토큰: ${enabled || "없음"}`,
+      `The payment token is not in get_chain_config: chain ${chainId}, ${address}. Available tokens: ${enabled || "none"}`,
       "get_chain_config",
       undefined,
       config,
     );
   }
   if (!token.payment_protocol) {
-    throw new HspError(`토큰 ${token.symbol}의 payment_protocol이 응답에 없습니다.`, "get_chain_config", undefined, token);
+    throw new HspError(`The response has no payment_protocol for token ${token.symbol}.`, "get_chain_config", undefined, token);
   }
   return { token, network };
 }

@@ -1,10 +1,10 @@
 /**
- * 데모 실행 환경: 장부, HSP 클라이언트, 판매 에이전트 2, 구매 에이전트 2, 가짜 판매자 지갑.
+ * Demo environment: the ledger, the HSP client, two seller agents, two buyer agents, and the fake seller's wallet.
  *
- * - LEDGER_RPC_URL이 비어 있으면 anvil을 띄우고 컨트랙트를 배포한다 (프로세스가 끝나면 사라진다).
- * - LEDGER_RPC_URL이 anvil이고 LEDGER_ADDRESS가 비어 있으면 배포하고 .opentab-state.json에 적어 둔다.
- *   장면 스크립트를 따로따로 돌릴 때 같은 장부를 이어 쓴다.
- * - 그 밖의 체인에서는 LEDGER_ADDRESS와 지갑 키가 모두 .env에 있어야 한다.
+ * - If LEDGER_RPC_URL is empty, anvil is started and the contract is deployed (both are gone when the process exits).
+ * - If LEDGER_RPC_URL points to anvil and LEDGER_ADDRESS is empty, the contract is deployed and its address is written to .opentab-state.json,
+ *   so that scene scripts run one at a time keep using the same ledger.
+ * - On any other chain, LEDGER_ADDRESS and all wallet keys must be in .env.
  */
 import "dotenv/config";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -27,7 +27,7 @@ import {
   type GatewayPaymentFetcher,
   type HspClient,
 } from "../../agents/src/hsp/index.js";
-import { IOU_STATUS_KO, Ledger, ZERO_ADDRESS, sameAddr } from "../../agents/src/ledger.js";
+import { IOU_STATUS_LABEL, Ledger, ZERO_ADDRESS, sameAddr } from "../../agents/src/ledger.js";
 import { llmEnabled } from "../../agents/src/llm.js";
 import { banner, log, setLogSink } from "../../agents/src/log.js";
 import { AGGRESSIVE, CONSERVATIVE, USDC, formatUsdc, type Decision } from "../../agents/src/policy.js";
@@ -37,8 +37,8 @@ import { SellerAgent, short, type Product, type QuoteResponse } from "../../agen
 export const BASIC = 2n * USDC;
 export const PREMIUM = 5n * USDC;
 export const PRODUCTS: Product[] = [
-  { id: "basic", title: "기본 리포트", priceRaw: BASIC },
-  { id: "premium", title: "심화 리포트", priceRaw: PREMIUM },
+  { id: "basic", title: "Basic report", priceRaw: BASIC },
+  { id: "premium", title: "Premium report", priceRaw: PREMIUM },
 ];
 
 export interface World {
@@ -53,9 +53,9 @@ export interface World {
   trusted: Address[];
   refs: { conservative: SellerRef; aggressive: SellerRef };
   dayLength: number;
-  /** 이 실행의 로그 파일 (JSONL) */
+  /** Log file of this run (JSONL) */
   logFile: string;
-  /** n일(+여유 초)이 지나게 한다. anvil은 시간을 돌리고, 그 밖의 체인은 실제로 기다린다 */
+  /** Lets n days (plus a few spare seconds) pass. On anvil the clock is moved forward; on any other chain it really waits */
   passDays(days: number, extraSeconds?: number): Promise<void>;
   expectScore(agent: BuyerAgent, expected: { seller?: number; all?: number; outstanding?: bigint }): Promise<void>;
   expectDecision(quote: QuoteResponse, expected: Partial<Record<string, unknown>> & { kind: Decision["kind"] }): void;
@@ -64,7 +64,7 @@ export interface World {
 }
 
 export async function createWorld(opts: { name?: string; fresh?: boolean } = {}): Promise<World> {
-  // ------------------------------------------------------------ 체인
+  // ------------------------------------------------------------ chain
   let rpcUrl = process.env.LEDGER_RPC_URL?.trim() ?? "";
   let anvilProc: ChildProcess | undefined;
   const ephemeral = !rpcUrl;
@@ -75,28 +75,28 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   }
 
   const hsp = await createHspClient();
-  const hspLabel = hsp.mode === "live" ? "실제(live)" : "모의(mock)";
+  const hspLabel = hsp.mode === "live" ? "live" : "mock";
 
-  // ------------------------------------------------------------ 로그 파일
+  // ------------------------------------------------------------ log file
   mkdirSync("runs", { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const logFile = path.join("runs", `${stamp}-${opts.name ?? "run"}-${hsp.mode}.jsonl`);
   setLogSink((line) => appendFileSync(logFile, line + "\n"));
 
-  // ------------------------------------------------------------ 지갑
+  // ------------------------------------------------------------ wallets
   const probe = await probeChain(rpcUrl);
   const isAnvil = probe === 31337;
-  // 배포 키는 이미 배포된 장부를 쓸 때는 없어도 된다
+  // The deployer key is not needed when an already deployed ledger is used
   const wallets = loadWallets(isAnvil, process.env.LEDGER_ADDRESS?.trim() ? ["DEPLOYER_KEY"] : []);
   const { deployer, conservative: consAcct, aggressive: aggrAcct, A: aAcct, B: bAcct, fake } = wallets;
   if (isAnvil) {
-    // .env의 지갑은 로컬 체인에 잔액이 없다. 장부 기록에 쓸 가스를 채워 둔다 (anvil에서만 되는 일).
+    // The wallets in .env have no balance on the local chain. Fund them with gas for ledger records (only possible on anvil).
     for (const a of Object.values(wallets)) {
       await rpc(rpcUrl, "anvil_setBalance", [a.address, "0x56bc75e2d63100000"]); // 100 ETH
     }
   }
 
-  // ------------------------------------------------------------ 장부
+  // ------------------------------------------------------------ ledger
   const dayLengthEnv = BigInt(process.env.DAY_LENGTH_SECONDS || "60");
   let ledger: Ledger | undefined;
   const envAddr = process.env.LEDGER_ADDRESS?.trim();
@@ -110,11 +110,11 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   }
   if (!ledger) {
     if (!isAnvil) {
-      throw new Error("LEDGER_ADDRESS가 .env에 없습니다. contracts/script/Deploy.s.sol로 먼저 배포하세요 (README 참고).");
+      throw new Error("LEDGER_ADDRESS is missing from .env. Deploy first with contracts/script/Deploy.s.sol (see the README).");
     }
     ledger = await Ledger.deploy(rpcUrl, deployer, dayLengthEnv);
     if (!ephemeral) writeFileSync(STATE_FILE, JSON.stringify({ rpcUrl, chainId: probe, address: ledger.address }, null, 2));
-    log("환경", "ledger.deploy", `CreditLedger 배포: ${ledger.address} (${ledger.chain.name}, 하루 = ${dayLengthEnv}초)`, {
+    log("env", "ledger.deploy", `CreditLedger deployed: ${ledger.address} (${ledger.chain.name}, one day = ${dayLengthEnv} s)`, {
       address: ledger.address,
       chain_id: ledger.chainId,
       day_length: dayLengthEnv,
@@ -122,9 +122,9 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   }
   const dayLength = Number(await ledger.dayLength());
 
-  // ------------------------------------------------------------ 에이전트
+  // ------------------------------------------------------------ agents
   const merchantName = process.env.TEAM_NAME?.trim() || (hsp.mode === "mock" ? "opentab-mock" : "");
-  if (!merchantName) throw new Error("TEAM_NAME이 .env에 없습니다. live HSP에서는 팀 이름이 필요합니다.");
+  if (!merchantName) throw new Error("TEAM_NAME is missing from .env. Live HSP needs the team name.");
   const approve = makeApprover(hsp.mode);
   const trusted = [consAcct.address, aggrAcct.address];
 
@@ -150,7 +150,7 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   await B.listen();
   const directory = { [aAcct.address.toLowerCase()]: A.url, [bAcct.address.toLowerCase()]: B.url };
 
-  // 대체 경로 (기본 꺼짐): HSP의 query_payment가 블록 포함 뒤 조회 오류를 낼 때 확정을 확인하는 방법
+  // Fallback (off by default): how finality is confirmed when HSP's query_payment returns a query error after block inclusion
   const fbCfg = finalityFallbackConfig();
   let finalityFallback: { gateway?: boolean; chainVerifier?: ChainVerifier; gatewayFetcher?: GatewayPaymentFetcher } | undefined;
   if (hsp.mode === "live" && (fbCfg.gateway || fbCfg.onchain)) {
@@ -161,7 +161,7 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     }
   }
   if (hsp instanceof MockHspClient && (process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1" || process.env.MOCK_HSP_TIMEOUT_AFTER_INCLUDED === "1")) {
-    // 실제 서버에서 본 현상(확정 뒤 30001, 주문 만료 뒤 payment timeout)을 모의로 재현할 때: 대체 경로도 모의 기록으로 확인한다
+    // When the behaviour seen on the live server (30001 after finality, payment timeout after the order expires) is reproduced in mock: the fallback also checks against mock records
     const mock = hsp;
     finalityFallback = {
       gatewayFetcher: async (flowId) => mock.gatewayRecord(flowId),
@@ -179,18 +179,18 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   const aggressive = new SellerAgent({ ...sellerBase, policy: AGGRESSIVE, account: aggrAcct }, ledger, hsp, log);
 
   banner(
-    `외상 장부 데모 | HSP 실행: ${hspLabel} | 장부: ${ledger.chain.name} ${ledger.address}\n` +
-      `하루 = ${dayLength}초 | 문장 생성: ${llmEnabled() ? "LLM (판정은 코드)" : "고정 템플릿"} | 로그: ${logFile}` +
-      (hsp.mode === "live" ? `\n결제 확정 확인: ${
+    `OpenTab demo | HSP mode: ${hspLabel} | Ledger: ${ledger.chain.name} ${ledger.address}\n` +
+      `One day = ${dayLength} s | Wording: ${llmEnabled() ? "LLM (decisions are made by code)" : "fixed templates"} | Log: ${logFile}` +
+      (hsp.mode === "live" ? `\nPayment finality check: ${
               finalityFallback
-                ? `query_payment, 조회 오류 시 ${[fbCfg.gateway && "HSP 게이트웨이의 결제 상태", fbCfg.onchain && "체인 직접 확인"].filter(Boolean).join(" + ")} (대체 경로 켜짐)`
-                : "query_payment의 payment-finalized만 인정"
+                ? `query_payment; on a query error, ${[fbCfg.gateway && "the HSP gateway's payment status", fbCfg.onchain && "a direct on-chain check"].filter(Boolean).join(" + ")} (fallback on)`
+                : "only payment-finalized from query_payment is accepted"
             }` : ""),
   );
   if (hsp.mode === "mock" && process.env.LOG_QUIET !== "1") {
-    console.log("  ※ HSP는 모의 실행입니다. 실제 결제는 일어나지 않습니다. 장부 기록은 위 체인에 실제로 올라갑니다.");
+    console.log("  ※ HSP is running in mock mode. No real payment takes place. Ledger records are really written to the chain above.");
   }
-  log("환경", "wallets", `보수형 ${short(consAcct.address)}, 공격형 ${short(aggrAcct.address)}, A ${short(aAcct.address)}, B ${short(bAcct.address)}, 가짜 판매자 ${short(fake.address)}`, {
+  log("env", "wallets", `Conservative ${short(consAcct.address)}, Aggressive ${short(aggrAcct.address)}, A ${short(aAcct.address)}, B ${short(bAcct.address)}, Fake seller ${short(fake.address)}`, {
     conservative: consAcct.address,
     aggressive: aggrAcct.address,
     A: aAcct.address,
@@ -200,22 +200,22 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   });
 
   if (hsp.mode === "live" && process.platform === "darwin") {
-    // 실제 실행은 오래 걸리고 기한이 있다. 이 프로세스가 도는 동안만 Mac이 유휴 잠자기에 들지 않게 한다 (설정은 바꾸지 않는다).
+    // A live run takes a long time and has due dates to meet. Keep the Mac out of idle sleep only while this process runs (no setting is changed).
     spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" })
       .on("error", () => undefined)
       .unref();
   }
 
   if (hsp.mode === "live") {
-    // HSP는 상점 이름, 수취 주소, 지불 주소를 사람이 확인한 값으로만 쓰라고 요구한다. 실행마다 한 번 확인한다.
-    const confirmed = await approve("HSP 상점 이름과 주소 확인 (이 실행 전체에 적용)", {
-      "상점 이름(merchant_name)": merchantName,
-      "수취 주소: 보수형 판매자": consAcct.address,
-      "수취 주소: 공격형 판매자": aggrAcct.address,
-      "지불 주소: 구매자 A": aAcct.address,
-      "지불 주소: 구매자 B": bAcct.address,
+    // HSP requires the merchant name, pay-to addresses and payer addresses to be values a human has confirmed. Confirmed once per run.
+    const confirmed = await approve("Confirm HSP merchant name and addresses (applies to this whole run)", {
+      "Merchant name (merchant_name)": merchantName,
+      "Pay-to address: Conservative seller": consAcct.address,
+      "Pay-to address: Aggressive seller": aggrAcct.address,
+      "Payer address: buyer A": aAcct.address,
+      "Payer address: buyer B": bAcct.address,
     });
-    if (!confirmed) throw new Error("사람이 상점 이름과 주소를 확인하지 않았습니다. 중단합니다.");
+    if (!confirmed) throw new Error("A human did not confirm the merchant name and addresses. Stopping.");
   }
 
   await conservative.listen();
@@ -227,9 +227,9 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     [
       [aAcct.address, "A"],
       [bAcct.address, "B"],
-      [consAcct.address, "보수형"],
-      [aggrAcct.address, "공격형"],
-      [fake.address, "가짜 판매자"],
+      [consAcct.address, "Conservative"],
+      [aggrAcct.address, "Aggressive"],
+      [fake.address, "Fake seller"],
     ].find(([a]) => sameAddr(a!, addr))?.[1] ?? short(addr);
 
   const world: World = {
@@ -250,16 +250,16 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       const seconds = days * dayLength + extraSeconds;
       if (led.isAnvil) {
         await led.increaseTime(seconds);
-        log("환경", "time.advance", `시간 경과: ${days}일 (${seconds}초, anvil 시간 이동)`, { days, seconds, simulated: true });
+        log("env", "time.advance", `Time advanced: ${days} day${days === 1 ? "" : "s"} (${seconds} s, anvil clock moved forward)`, { days, seconds, simulated: true });
         return;
       }
       const target = (await led.now()) + BigInt(seconds);
-      log("환경", "time.wait", `${days}일(${seconds}초)이 지나기를 실제로 기다립니다`, { days, seconds, simulated: false });
+      log("env", "time.wait", `Waiting in real time for ${days} day${days === 1 ? "" : "s"} (${seconds} s) to pass`, { days, seconds, simulated: false });
       for (;;) {
         const now = await led.now();
         if (now >= target) break;
         const left = Number(target - now);
-        if (process.env.LOG_QUIET !== "1") console.log(`    ... 남은 시간 약 ${left >= 120 ? `${Math.round(left / 60)}분` : `${left}초`}`);
+        if (process.env.LOG_QUIET !== "1") console.log(`    ... about ${left >= 120 ? `${Math.round(left / 60)} min` : `${left} s`} left`);
         await new Promise((r) => setTimeout(r, Math.min(60_000, left * 1000 + 1500)));
       }
     },
@@ -273,20 +273,20 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       const got: Record<string, unknown> = { seller, all, outstanding };
       const bad = Object.entries(expected).filter(([k, v]) => got[k] !== v);
       const line =
-        `${agent.cfg.name}: 판매자 기준 ${seller}점` +
-        (expected.seller !== undefined ? ` (기대 ${expected.seller})` : "") +
-        `, 전체 기록 ${all}점` +
-        (expected.all !== undefined ? ` (기대 ${expected.all})` : "") +
-        `, 미결제 ${formatUsdc(outstanding)} USDC` +
-        (expected.outstanding !== undefined ? ` (기대 ${formatUsdc(expected.outstanding)})` : "");
-      log("확인", bad.length ? "check.fail" : "check.ok", `${bad.length ? "✘ 불일치" : "✔ 일치"} ${line}`, {
+        `${agent.cfg.name}: seller-view score ${seller}` +
+        (expected.seller !== undefined ? ` (expected ${expected.seller})` : "") +
+        `, all-records score ${all}` +
+        (expected.all !== undefined ? ` (expected ${expected.all})` : "") +
+        `, outstanding ${formatUsdc(outstanding)} USDC` +
+        (expected.outstanding !== undefined ? ` (expected ${formatUsdc(expected.outstanding)})` : "");
+      log("check", bad.length ? "check.fail" : "check.ok", `${bad.length ? "✘ mismatch" : "✔ match"} ${line}`, {
         agent: agent.cfg.name,
         score_seller_view: seller,
         score_all_records: all,
         outstanding_raw: outstanding,
         expected,
       });
-      if (bad.length) throw new Error(`기대값 불일치: ${line}`);
+      if (bad.length) throw new Error(`Expected value mismatch: ${line}`);
     },
 
     expectDecision(quote, expected) {
@@ -296,13 +296,13 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       const want = Object.entries(expected)
         .map(([k, v]) => `${k}=${fmt(v)}`)
         .join(", ");
-      log("확인", bad.length ? "check.fail" : "check.ok", `${bad.length ? "✘ 불일치" : "✔ 일치"} ${quote.seller} 판정: ${want}`, {
+      log("check", bad.length ? "check.fail" : "check.ok", `${bad.length ? "✘ mismatch" : "✔ match"} ${quote.seller} decision: ${want}`, {
         seller: quote.seller,
         decision: quote.decision,
         expected,
       });
       if (bad.length) {
-        throw new Error(`판정 불일치 (${quote.seller}): 기대 ${want}, 실제 ${bad.map(([k]) => `${k}=${fmt(d[k])}`).join(", ")}`);
+        throw new Error(`Decision mismatch (${quote.seller}): expected ${want}, got ${bad.map(([k]) => `${k}=${fmt(d[k])}`).join(", ")}`);
       }
     },
 
@@ -312,15 +312,15 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       for (const ag of [A, B]) {
         const [st, seller, all] = await Promise.all([led.statsOf(ag.address, trusted), led.scoreOf(ag.address, trusted), led.scoreAll(ag.address)]);
         console.log(
-          `  ${ag.cfg.name}: 판매자 기준 ${seller}점 | 전체 기록 ${all}점 | 누적 결제 ${formatUsdc(st.paidTotal)} USDC | 미결제 ${formatUsdc(st.outstanding)} USDC` +
-            ` | 연체 ${st.late} 대납 ${st.guarantorPaid} 부도 ${st.defaults}`,
+          `  ${ag.cfg.name}: seller-view score ${seller} | all-records score ${all} | total paid ${formatUsdc(st.paidTotal)} USDC | outstanding ${formatUsdc(st.outstanding)} USDC` +
+            ` | late ${st.late}, guarantor payments ${st.guarantorPaid}, defaults ${st.defaults}`,
         );
       }
       const ious = await led.allIOUs();
       for (const i of ious) {
         console.log(
-          `  외상 #${i.id}: ${nameOf(i.buyer)} → ${nameOf(i.creditor)} ${formatUsdc(i.amount)} USDC, ${IOU_STATUS_KO[i.status]}` +
-            (sameAddr(i.guarantor, ZERO_ADDRESS) ? "" : `, 보증인 ${nameOf(i.guarantor)}`),
+          `  IOU #${i.id}: ${nameOf(i.buyer)} → ${nameOf(i.creditor)} ${formatUsdc(i.amount)} USDC, ${IOU_STATUS_LABEL[i.status]}` +
+            (sameAddr(i.guarantor, ZERO_ADDRESS) ? "" : `, guarantor ${nameOf(i.guarantor)}`),
         );
       }
     },
@@ -367,7 +367,7 @@ async function startAnvil(): Promise<{ rpcUrl: string; proc: ChildProcess }> {
   const bin = existsSync(local) ? local : "anvil";
   const proc = spawn(bin, ["--port", String(port), "--silent"], { stdio: "ignore" });
   proc.once("error", (e) => {
-    console.error(`anvil을 실행하지 못했습니다 (${e.message}). Foundry를 설치했는지 확인하세요.`);
+    console.error(`Could not start anvil (${e.message}). Check that Foundry is installed.`);
   });
   process.once("exit", () => proc.kill());
   const rpcUrl = `http://127.0.0.1:${port}`;
@@ -375,24 +375,24 @@ async function startAnvil(): Promise<{ rpcUrl: string; proc: ChildProcess }> {
     try {
       if ((await probeChain(rpcUrl)) === 31337) return { rpcUrl, proc };
     } catch {
-      /* 아직 안 떴다 */
+      /* not up yet */
     }
     await new Promise((r) => setTimeout(r, 100));
   }
   proc.kill();
-  throw new Error("anvil이 뜨지 않았습니다.");
+  throw new Error("anvil did not come up.");
 }
 
 export const isMain = (metaUrl: string) => Boolean(process.argv[1]) && fileURLToPath(metaUrl) === path.resolve(process.argv[1]!);
 
-/** 장면 하나를 단독으로 실행한다 */
+/** Runs a single scene on its own */
 export async function runStandalone(name: string, fn: (w: World) => Promise<void>) {
   const w = await createWorld({ name });
   try {
     await fn(w);
-    await w.summary(`${name} 종료`);
+    await w.summary(`${name} finished`);
   } catch (e) {
-    console.error(`\n실패: ${(e as Error).message}`);
+    console.error(`\nFailed: ${(e as Error).message}`);
     process.exitCode = 1;
   } finally {
     await w.close();

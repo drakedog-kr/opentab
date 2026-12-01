@@ -1,6 +1,6 @@
 /**
- * 장면 2: 가짜 판매자 지갑이 B의 결제 완료 5건을 기록한다 (HSP 결제 없음) → B가 다시 후불 요청.
- * 결과: 전체 기록 점수는 700으로 오르지만 판매자 기준 점수는 500 그대로라 거절된다.
+ * Scene 2: the fake seller's wallet records 5 completed payments for B (no HSP payment) → B asks to pay later again.
+ * Result: the all-records score rises to 700, but the seller-view score stays at 500, so the request is rejected.
  */
 import { keccak256, toHex } from "viem";
 import { banner, log } from "../agents/src/log.js";
@@ -8,13 +8,13 @@ import { short } from "../agents/src/seller.js";
 import { BASIC, isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function scene2(w: World) {
-  banner("장면 2: 가짜 판매자의 기록은 판매자 기준 점수에 통하지 않는다");
+  banner("Scene 2: Records written by a fake seller do not count toward the seller-view score");
   const fakeWriter = w.ledger.as(w.fake);
   for (let i = 1; i <= 5; i++) {
-    // 실제 결제가 없는 지어낸 참조. HSP를 거치지 않았다.
+    // A made-up reference with no real payment behind it. It did not go through HSP.
     const raw = `fake:no-hsp-payment:${w.fake.address}:${Date.now()}:${i}`;
     const tx = await fakeWriter.recordPrepaid(w.B.address, BASIC, keccak256(toHex(raw)));
-    log("가짜 판매자", "fake.recordPrepaid", `${short(w.B.address)}(B)의 결제 완료 2 USDC를 기록 (${i}/5). HSP 결제 없이 올린 가짜 기록`, {
+    log("Fake seller", "fake.recordPrepaid", `Records a completed payment of 2 USDC for ${short(w.B.address)} (B) (${i}/5). A fake record written with no HSP payment`, {
       buyer: w.B.address,
       creditor: w.fake.address,
       payment_ref_raw: raw,

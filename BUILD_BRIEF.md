@@ -1,49 +1,49 @@
-# 외상 장부 (가칭) 빌드 브리프
+# OpenTab build brief
 
-HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement) 출품작의 구현 사양이다.
-이 문서와 `reference/credit_sim.py`만 보고 구현할 수 있게 썼다. 수치가 서로 다르면 `credit_sim.py`가 기준이다.
+This is the implementation specification for an entry in HSK Chain Horizon Hackathon · Seoul, Track 2 (Agent Payments & A2A Settlement).
+It is written so that the entry can be implemented from this document and `reference/credit_sim.py` alone. If numbers disagree, `credit_sim.py` is the reference.
 
-## 1. 무엇을 만드는가
+## 1. What to build
 
-AI 에이전트 사이의 후불(외상) 거래를 가능하게 하는 공용 장부와, 그 장부를 쓰는 판매·구매 에이전트.
+A shared ledger that makes pay-later (credit) trades between AI agents possible, and the seller and buyer agents that use that ledger.
 
-- 장부 컨트랙트가 결제 완료, 외상, 연체, 부도, 보증을 기록하고 에이전트마다 신용 점수(0~1000)를 계산한다.
-- 판매 에이전트는 자기가 신뢰하는 거래 상대의 기록으로 계산한 점수와 자기 기준으로 외상 한도와 기한을 정한다.
-- 이력이 없는 에이전트는 선불로 시작하거나, 이력 있는 에이전트의 보증으로 외상을 받는다.
-- 실제 돈은 HSP(HashKey Settlement Platform)로 움직인다. 장부는 자금을 보관하지 않는다.
+- The ledger contract records completed payments, IOUs, late repayments, defaults and guarantees, and computes a credit score (0–1000) for each agent.
+- A seller agent sets the credit limit and the term from its own criteria and a score computed from the records of the counterparties it trusts.
+- An agent with no history starts with prepayment, or gets credit on the guarantee of an agent that has a history.
+- Real money moves through HSP (HashKey Settlement Platform). The ledger holds no funds.
 
-기존 출품작과의 차별점은 세 가지다. 구현에서 이 셋이 빠지면 안 된다.
+Three things set it apart from existing entries. The implementation must not leave any of the three out.
 
-1. 보증: 신규 에이전트가 보증으로 외상을 받고, 부도 시 보증인이 대납한다.
-2. 총 미결제 잔액: 다른 판매자에게 진 외상과 보증 중인 금액까지 합쳐서 한도를 판단한다.
-3. 판매자 기준 점수: 가점은 판매자가 신뢰하는 거래 상대의 기록만 반영한다. 가짜 판매자의 기록은 통하지 않는다.
+1. Guarantee: a new agent gets credit on a guarantee, and on default the guarantor pays the debt.
+2. Total outstanding balance: the limit is judged against a total that includes IOUs owed to other sellers and amounts under guarantee.
+3. Seller-view score: bonuses count only records from counterparties the seller trusts. Records from a fake seller do not count.
 
-## 2. 마감과 제출 요건
+## 2. Deadline and submission requirements
 
-- 제출 마감: 2026-12-03 13:00 KST. 목표는 11:00까지 제출.
-- 제출물: 데모 영상, Git 링크(공개 저장소), DoraHacks 제출 글.
-- HSP 사용이 필수다.
-- 해커톤 기간에 만든 결과물이어야 한다. 다른 팀 코드를 복사하지 않는다.
-- 메인넷 배포는 데모에 선발된 팀의 요건이다(선발 발표 12/4, 데모데이 12/5). 배포 스크립트는 미리 준비한다.
+- Submission deadline: 2026-12-03 13:00 KST. The target is to submit by 11:00.
+- Deliverables: demo video, Git link (public repository), DoraHacks submission post.
+- Using HSP is mandatory.
+- The work must be made during the hackathon period. Do not copy another team's code.
+- Mainnet deployment is a requirement for teams selected for the demo (selection announced 12/4, demo day 12/5). Prepare the deployment script in advance.
 
-## 3. 지켜야 할 원칙
+## 3. Principles to follow
 
-- 승인 여부, 한도, 점수는 코드가 계산한다. LLM은 협상 문장과 근거 설명만 만든다. LLM 출력이 결정을 바꾸면 안 된다.
-- HSP 실행 결과를 지어내지 않는다. 실제 실행과 모의 실행을 로그, 화면, README에서 구분해 표시한다.
-- HSP 도구는 실제 입력 스키마를 먼저 조회하고 그에 맞춰 호출한다. 인자를 추측하지 않는다.
-- 서명 전과 제출 전에 사람의 승인을 받는다(터미널 프롬프트). 자동 승인 옵션은 모의 모드에서만 허용한다.
-- 비밀키는 `.env`에만 둔다. 저장소에 커밋하지 않는다. 테스트 전용 지갑만 쓴다.
-- 단계마다 테스트가 통과한 뒤 커밋하고 다음 단계로 간다.
+- Code computes the approval decision, the limit and the score. The LLM only writes the negotiation sentences and the explanation of the reasons. LLM output must not change a decision.
+- Do not make up HSP results. Mark live runs and mock runs as distinct in the logs, on screen and in the README.
+- For HSP tools, look up the actual input schema first and call them accordingly. Do not guess arguments.
+- Get human approval before signing and before submitting (terminal prompt). The auto-approve option is allowed only in mock mode.
+- Keep private keys only in `.env`. Do not commit them to the repository. Use test-only wallets only.
+- At each stage, commit after the tests pass, then move to the next stage.
 
-## 4. 기술 스택 (권장, 필요하면 바꿔도 됨)
+## 4. Tech stack (recommended; may be changed if needed)
 
-- 컨트랙트: Solidity 0.8.x, Foundry (`forge test`, `anvil`)
-- 에이전트와 스크립트: TypeScript, Node 20 이상, viem
-- HSP 클라이언트: `@modelcontextprotocol/sdk`의 Streamable HTTP 클라이언트
-- LLM: Anthropic SDK (선택). API 키가 없으면 고정 문장 템플릿으로 동작해야 한다
-- 화면: 단일 페이지. 컨트랙트를 읽기만 한다
+- Contract: Solidity 0.8.x, Foundry (`forge test`, `anvil`)
+- Agents and scripts: TypeScript, Node 20 or later, viem
+- HSP client: the Streamable HTTP client from `@modelcontextprotocol/sdk`
+- LLM: Anthropic SDK (optional). Without an API key it must work with fixed sentence templates
+- UI: a single page. It only reads the contract
 
-## 5. 저장소 구조
+## 5. Repository layout
 
 ```
 contracts/
@@ -51,239 +51,239 @@ contracts/
   test/CreditLedger.t.sol
   script/Deploy.s.sol
 agents/
-  src/hsp/client.ts      # HspClient 인터페이스
-  src/hsp/live.ts        # 실제 HSP MCP 서버 연결
-  src/hsp/mock.ts        # 모의 구현
-  src/ledger.ts          # 컨트랙트 읽기/쓰기
-  src/policy.ts          # 판매자 심사 규칙 (순수 함수)
-  src/seller.ts          # 판매 에이전트 (HTTP 서버)
-  src/buyer.ts           # 구매 에이전트
-  src/llm.ts             # 협상 문장, 근거 설명
+  src/hsp/client.ts      # HspClient interface
+  src/hsp/live.ts        # connection to the live HSP MCP server
+  src/hsp/mock.ts        # mock implementation
+  src/ledger.ts          # contract reads/writes
+  src/policy.ts          # seller assessment rules (pure functions)
+  src/seller.ts          # seller agent (HTTP server)
+  src/buyer.ts           # buyer agent
+  src/llm.ts             # negotiation sentences, explanation of reasons
 scripts/
-  seed.ts                # 사전 준비: A의 선불 3건
+  seed.ts                # seed: A's 3 prepayments
   scene1.ts ... scene5.ts
-  demo.ts                # 장면 1~5 연속 실행
-web/                     # 장부 화면
-reference/credit_sim.py  # 기준 시뮬레이션
+  demo.ts                # runs scenes 1–5 in sequence
+web/                     # ledger view
+reference/credit_sim.py  # reference simulation
 .env.example
 README.md
 ```
 
-## 6. 컨트랙트: CreditLedger
+## 6. Contract: CreditLedger
 
-### 공통
+### Common
 
-- 금액 단위는 USDC 6자리 정수다. 1 USDC = 1_000_000. `MIN_AMOUNT = 1_000_000`.
-- 생성자 인자 `dayLength`(초)로 하루의 길이를 정한다. 실제 값은 86400, 시연은 60~120.
+- Amounts are integers in USDC with 6 decimals. 1 USDC = 1_000_000. `MIN_AMOUNT = 1_000_000`.
+- The constructor argument `dayLength` (seconds) sets the length of one day. The real value is 86400; the demo uses 60–120.
 - `GRACE_DAYS = 1`, `GUARANTOR_PAY_DAYS = 3`, `GUARANTEED_TERM_DAYS = 1`.
-- 자금을 보관하지 않는다. payable 함수와 토큰 전송이 없다.
-- 기록을 올리는 쪽(`msg.sender`)이 채권자(creditor), 즉 판매자 지갑이다. 누구나 채권자가 될 수 있다. 신뢰 여부는 조회하는 쪽이 고른다.
+- It holds no funds. There are no payable functions and no token transfers.
+- The party that writes a record (`msg.sender`) is the creditor, that is, the seller's wallet. Anyone can be a creditor. The party that queries chooses whether to trust a creditor.
 
-### 기록 함수
+### Record functions
 
-| 함수 | 호출자 | 동작 |
+| Function | Caller | Behaviour |
 | --- | --- | --- |
-| `recordPrepaid(buyer, amount, paymentRef)` | 채권자 | 선불 결제 완료를 기록한다. 기한 내 결제로 센다 |
-| `openIOU(terms, buyerSig, guarantorSig)` | 채권자 (`terms.creditor`) | 외상을 연다. 구매자의 EIP-712 서명을 검증한다. 보증인이 있으면 보증인 서명도 검증한다. `dueAt = now + termDays * dayLength` |
-| `recordRepayment(iouId, paymentRef)` | 그 외상의 채권자 | 상환을 기록한다. `now <= dueAt`이면 기한 내 결제 완료. 그 뒤 유예 안이면 연체 1건과 결제 완료(기한 내 아님). 보증인이 있고 기한 내면 보증 성공 1건 |
-| `markDefault(iouId)` | 누구나 | `now > dueAt + GRACE_DAYS * dayLength`이고 미상환일 때만. 구매자 부도 1건. 보증인이 없으면 종료. 보증인이 있으면 채무를 보증인에게 넘기고 `guarantorDueAt = now + GUARANTOR_PAY_DAYS * dayLength` |
-| `recordGuarantorPayment(iouId, paymentRef)` | 그 외상의 채권자 | 보증인의 대납을 기록한다. 보증인의 대납 1건. 결제 완료 가점에는 넣지 않는다 |
-| `markGuarantorDefault(iouId)` | 누구나 | `now > guarantorDueAt`이고 대납 전일 때만. 보증인 부도 1건 |
+| `recordPrepaid(buyer, amount, paymentRef)` | Creditor | Records a completed prepayment. Counts as a payment made on time |
+| `openIOU(terms, buyerSig, guarantorSig)` | Creditor (`terms.creditor`) | Opens an IOU. Verifies the buyer's EIP-712 signature. If there is a guarantor, verifies the guarantor's signature too. `dueAt = now + termDays * dayLength` |
+| `recordRepayment(iouId, paymentRef)` | That IOU's creditor | Records a repayment. If `now <= dueAt`, a payment completed on time. After that but within the grace period, 1 late repayment and a completed payment (not on time). If there is a guarantor and the repayment is on time, 1 successful guarantee |
+| `markDefault(iouId)` | Anyone | Only when `now > dueAt + GRACE_DAYS * dayLength` and the IOU is unrepaid. 1 default for the buyer. Without a guarantor, it ends there. With a guarantor, the debt passes to the guarantor and `guarantorDueAt = now + GUARANTOR_PAY_DAYS * dayLength` |
+| `recordGuarantorPayment(iouId, paymentRef)` | That IOU's creditor | Records the guarantor's payment of the debt. 1 guarantor payment for the guarantor. It is not added to the completed-payment bonus |
+| `markGuarantorDefault(iouId)` | Anyone | Only when `now > guarantorDueAt` and the guarantor has not yet paid. 1 default for the guarantor |
 
-`terms`의 필드: `buyer, creditor, amount, termDays, guarantor(없으면 0 주소), nonce, sigDeadline`.
-EIP-712 도메인: `name "CreditLedger", version "1", chainId, verifyingContract`. 같은 서명을 두 번 쓸 수 없어야 한다.
-`paymentRef`는 HSP 결제 참조(flow_id 또는 거래 해시의 해시)다. 같은 `paymentRef`를 두 번 기록할 수 없어야 한다.
+Fields of `terms`: `buyer, creditor, amount, termDays, guarantor (zero address if none), nonce, sigDeadline`.
+EIP-712 domain: `name "CreditLedger", version "1", chainId, verifyingContract`. The same signature must not be usable twice.
+`paymentRef` is the HSP payment reference (the hash of the flow_id or of the transaction hash). The same `paymentRef` must not be recordable twice.
 
-### 미결제 잔액
+### Outstanding balance
 
-`outstandingOf(agent)` = 본인이 연 미상환 외상 합 + 보증 중인 미상환 외상 합 + 넘겨받고 아직 대납하지 않은 채무 합.
-구매자가 부도 처리되면 그 금액은 구매자의 잔액에서 빠진다(부도 기록으로 남는다).
+`outstandingOf(agent)` = sum of the unrepaid IOUs the agent itself opened + sum of the unrepaid IOUs it is guaranteeing + sum of the debts passed to it that it has not yet paid as guarantor.
+When a buyer is marked as defaulted, that amount is removed from the buyer's balance (it remains as a default record).
 
-### 신용 점수
+### Credit score
 
-`scoreOf(agent, creditors[])`: 가점은 `creditors`에 든 채권자의 기록만, 감점은 전체 기록을 반영한다.
-`scoreAll(agent)`: 전체 기록 점수. 화면 비교용이다.
+`scoreOf(agent, creditors[])`: bonuses count only the records of the creditors in `creditors`; penalties count all records.
+`scoreAll(agent)`: the all-records score. It is for comparison in the ledger view.
 
 ```
-점수 = 400
-  + min(300, 50 * 인정 결제 건수)        # 기한 내, 건당 MIN_AMOUNT 이상, 채권자 1곳당 3건까지
-  + min(150, 50 * 인정 결제가 있는 채권자 수)
-  + min(150, 30 * 보증 성공 건수)        # 그 외상의 채권자가 creditors에 있을 때만
-  - 60  * 연체 건수                      # 전체 기록
-  - 80  * 보증 대납 건수                 # 전체 기록
-  - 300 * 부도 건수                      # 전체 기록
-  - 50  (미결제 잔액 > 누적 결제액 / 2 일 때)   # 잔액은 전체, 누적 결제액은 creditors 범위
-결과는 0~1000으로 자른다.
+score = 400
+  + min(300, 50 * qualifying payments)                  # on time, at least MIN_AMOUNT each, up to 3 per creditor
+  + min(150, 50 * creditors with a qualifying payment)
+  + min(150, 30 * successful guarantees)                # only when that IOU's creditor is in creditors
+  - 60  * late repayments                               # all records
+  - 80  * guarantor payments                            # all records
+  - 300 * defaults                                      # all records
+  - 50  (when outstanding balance > total paid / 2)     # balance: all records; total paid: within creditors
+The result is clamped to 0–1000.
 ```
 
-`statsOf(agent, creditors[])`는 판매자 심사에 필요한 값을 돌려준다: 인정 결제 건수, 채권자 수, 누적 결제액, 결제 건수, 보증 성공, 연체, 대납, 부도, 미결제 잔액.
-누적 결제액과 결제 건수는 `creditors` 범위의 모든 결제 완료 기록(선불과 상환)을 센다.
+`statsOf(agent, creditors[])` returns the values a seller's assessment needs: qualifying payments, number of creditors, total paid, number of payments, successful guarantees, late repayments, guarantor payments, defaults, outstanding balance.
+Total paid and the number of payments count every completed-payment record (prepayments and repayments) within `creditors`.
 
-### 테스트 기대값 (credit_sim.py와 동일)
+### Expected test values (same as credit_sim.py)
 
-상품 가격: 기본 리포트 2 USDC, 심화 리포트 5 USDC. 신뢰 채권자는 보수형과 공격형 두 판매자다.
+Product prices: Basic report 2 USDC, Premium report 5 USDC. The trusted creditors are the two sellers, Conservative and Aggressive.
 
-| 시점 | A 점수 | B 점수 |
+| Point in time | A's score | B's score |
 | --- | --- | --- |
-| 사전 준비 후 (A가 보수형 2건, 공격형 1건 선불) | 650 | 400 |
-| 장면 1 후 (B가 보수형에게 선불 1건) | 650 | 500 |
-| 장면 2 후 (가짜 판매자가 B의 결제 5건 기록) | 650 | 판매자 기준 500, 전체 기록 700 |
-| 장면 3 후 (A가 보수형에게 2 USDC 외상) | 650 | 500 |
-| 장면 4 후 (A가 기한 내 상환) | 700 | 500 |
-| 장면 5 외상 개설 후 (B가 A 보증으로 2 USDC 외상) | 700 | 판매자 기준 450 |
-| 장면 5 대납 후 | 620 | 200 |
+| After seed (A makes 2 prepayments to Conservative and 1 to Aggressive) | 650 | 400 |
+| After scene 1 (B makes 1 prepayment to Conservative) | 650 | 500 |
+| After scene 2 (a fake seller records 5 payments by B) | 650 | seller-view 500, all-records 700 |
+| After scene 3 (A takes a 2 USDC IOU with Conservative) | 650 | 500 |
+| After scene 4 (A repays on time) | 700 | 500 |
+| After scene 5, IOU opened (B takes a 2 USDC IOU on A's guarantee) | 700 | seller-view 450 |
+| After scene 5, guarantor payment | 620 | 200 |
 
-추가로 확인할 것: 위조 서명 거부, 기한 전 `markDefault` 거부, 채권자가 아닌 주소의 `recordRepayment` 거부, 0.01 USDC 결제 50건은 점수 400 그대로, 한 채권자와의 결제는 3건까지만 가점, 가짜 채권자의 보증 성공은 판매자 기준 점수에 가점 없음, 만점은 1000.
+Also check: a forged signature is rejected; `markDefault` before the due date is rejected; `recordRepayment` from an address that is not the creditor is rejected; 50 payments of 0.01 USDC leave the score at 400; payments with one creditor earn a bonus for only up to 3; a successful guarantee with a fake creditor adds no bonus to the seller-view score; the maximum score is 1000.
 
-## 7. 판매자 심사 규칙 (agents/src/policy.ts)
+## 7. Seller assessment rules (agents/src/policy.ts)
 
-순수 함수로 구현하고, `credit_sim.py`의 `assess` 결과와 같은지 단위 테스트한다.
+Implement them as pure functions, and unit-test that the results equal those of `assess` in `credit_sim.py`.
 
-| 판매자 | 최소 점수 | 추가 조건 | 한도 | 기한 |
+| Seller | Minimum score | Extra condition | Limit | Term |
 | --- | --- | --- | --- | --- |
-| 보수형 | 650 | 연체 0건 | 평균 결제액의 2배 | 3일 |
-| 공격형 | 600 | 없음 | 누적 결제액 | 7일 |
+| Conservative | 650 | 0 late repayments | 2 times the average payment amount | 3 days |
+| Aggressive | 600 | None | Total paid | 7 days |
 
-- 점수와 평균·누적 결제액은 판매자가 신뢰하는 채권자 목록으로 계산한 값이다.
-- 부도 이력이 있으면 선불만 가능하다.
-- 자격이 되고 `요청액 + 미결제 잔액 <= 한도`이면 승인한다.
-- 자격은 되지만 한도를 넘으면 가용액(`한도 - 미결제 잔액`)까지만 제시한다.
-- 자격이 안 되면 선불을 요구한다. 보증인이 있으면 보증 심사로 넘어간다.
-- 보증 심사: 보증인이 부도 0건이고 그 판매자의 최소 점수와 추가 조건을 충족해야 한다. 보증 가능액은 `min(보증인 한도의 50%, 보증인 한도 - 보증인 미결제 잔액)`이다. 보증 외상의 기한은 1일이다.
+- The score, the average payment amount and the total paid are values computed with the seller's list of trusted creditors.
+- With a default on record, only prepayment is possible.
+- If the buyer is eligible and `requested amount + outstanding balance <= limit`, approve.
+- If the buyer is eligible but the limit would be exceeded, offer only up to the available amount (`limit - outstanding balance`).
+- If the buyer is not eligible, require prepayment. If there is a guarantor, move on to the guarantee assessment.
+- Guarantee assessment: the guarantor must have 0 defaults and meet that seller's minimum score and extra condition. The amount that can be guaranteed is `min(50% of the guarantor's limit, guarantor's limit - guarantor's outstanding balance)`. The term of a guaranteed IOU is 1 day.
 
-기대 결과: 장면 3에서 보수형은 한도 4 USDC에 3일, 공격형은 한도 6 USDC에 7일. 장면 4에서 공격형은 5 USDC 요청에 4 USDC까지만 제시. 장면 5에서 A의 보증 가능액은 2 USDC. 장면 5 이후 A는 보수형에서 자격 상실(620 < 650), 공격형에서는 유지.
+Expected results: in scene 3, Conservative gives a limit of 4 USDC for 3 days and Aggressive a limit of 6 USDC for 7 days. In scene 4, Aggressive offers only up to 4 USDC for a 5 USDC request. In scene 5, the amount A can guarantee is 2 USDC. After scene 5, A loses eligibility with Conservative (620 < 650) and keeps it with Aggressive.
 
-## 8. HSP 연동
+## 8. HSP integration
 
-### 인터페이스
+### Interface
 
-`HspClient`는 HSP의 8개 도구를 그대로 감싼다: `get_chain_config, create_order, get_order, estimate_fee, prepare_payment, finalize_payment, submit_payment, query_payment`.
-`HSP_MODE=live | mock`으로 구현을 고른다.
+`HspClient` wraps the 8 HSP tools as they are: `get_chain_config, create_order, get_order, estimate_fee, prepare_payment, finalize_payment, submit_payment, query_payment`.
+`HSP_MODE=live | mock` selects the implementation.
 
 ### live
 
-- MCP 서버: `https://mcp-qa.hashkeymerchant.com/` (Streamable HTTP). 상태 확인은 `GET /health`.
-- 접속하려면 실행 환경의 공인 IP가 HSP 허용 목록에 있어야 한다. 차단되면(403 등) 반복 재시도하지 말고 사용자에게 알린다.
-- 접속 후 도구 목록과 입력 스키마를 조회해서 8개가 모두 있는지 확인하고, 그 스키마대로 호출한다.
+- MCP server: `https://mcp-qa.hashkeymerchant.com/` (Streamable HTTP). The health check is `GET /health`.
+- To connect, the public IP of the runtime environment must be on the HSP allowlist. If blocked (403 and the like), do not keep retrying; tell the user.
+- After connecting, fetch the tool list and the input schemas, check that all 8 are present, and call them according to those schemas.
 
 ### mock
 
-- 같은 인터페이스를 구현한다. 상태를 `payment-submitted → payment-verified → payment-included → payment-safe → payment-finalized` 순으로 바꾼다.
-- 견적 만료(5분)와 실패 상태도 흉내 낸다.
-- 모든 출력과 장부 기록의 `paymentRef` 원문에 mock임이 드러나게 한다.
+- Implements the same interface. It moves the status through `payment-submitted → payment-verified → payment-included → payment-safe → payment-finalized` in that order.
+- It also imitates quote expiry (5 minutes) and the failed status.
+- Every output and the raw text of `paymentRef` in every ledger record must make it evident that it is mock.
 
-### 결제 절차
+### Payment procedure
 
-1. 판매 측: `get_chain_config`로 네트워크와 토큰을 확인하고 `create_order`를 호출한다. `merchant_name`은 팀 이름(환경 변수), `pay_to`는 판매자 지갑, 금액 통화는 USD. `flow_id`와 `payment_request_id`를 보관한다.
-2. 구매 측: `prepare_payment(flow_id, payer, protocol)`. 받은 `eip712` 데이터를 고치지 않고 그대로 서명한다.
-3. 서명 전에 수취 주소, 지불 주소, `token_total_raw`를 보여주고 사람의 승인을 받는다.
-4. `finalize_payment`에 서명과 `prepare_payment`가 준 값을 그대로 넘긴다. 받은 `payment_mandate_json`을 고치지 않는다.
-5. 제출 전에 다시 승인을 받고 `submit_payment`를 호출한다.
-6. `query_payment`를 15초 간격으로 조회한다. `expected_merchant_name`에 같은 팀 이름을 넣는다.
-7. `payment-finalized`일 때만 장부에 기록한다. `payment-safe`는 확정이 아니다.
-8. 견적이 만료됐거나 30043 오류가 나면 `prepare_payment`부터 다시 한다. 응답이 불확실하면 새 주문을 만들지 말고 같은 `flow_id`를 조회한다.
+1. Seller side: check the network and the token with `get_chain_config` and call `create_order`. `merchant_name` is the team name (environment variable), `pay_to` is the seller's wallet, and the amount currency is USD. Keep the `flow_id` and the `payment_request_id`.
+2. Buyer side: `prepare_payment(flow_id, payer, protocol)`. Sign the received `eip712` data as it is, without modifying it.
+3. Before signing, show the pay-to address, the payer address and `token_total_raw`, and get human approval.
+4. Pass the signature and the values `prepare_payment` returned to `finalize_payment` unchanged. Do not modify the received `payment_mandate_json`.
+5. Before submitting, get approval again and call `submit_payment`.
+6. Poll `query_payment` every 15 seconds. Put the same team name in `expected_merchant_name`.
+7. Record on the ledger only when the status is `payment-finalized`. `payment-safe` is not final.
+8. If the quote has expired or error 30043 occurs, start again from `prepare_payment`. If a response is uncertain, do not create a new order; query the same `flow_id`.
 
-네트워크, 토큰 주소, 소수 자릿수, 결제 방식(eip3009 또는 permit2)은 `get_chain_config`가 돌려주는 값을 쓴다.
-주최 측 안내의 결제용 테스트 토큰은 Ethereum Sepolia의 Circle 테스트 USDC(`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`)다.
-토큰 승인과 지갑 충전은 사람이 미리 해 둔다. 에이전트가 대신 하지 않는다.
+For the network, token address, decimals and payment method (eip3009 or permit2), use the values `get_chain_config` returns.
+The test token for payments in the organizers' guide is Circle's test USDC on Ethereum Sepolia (`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`).
+A human does the token approval and the wallet funding in advance. The agents do not do it on the human's behalf.
 
-## 9. 에이전트
+## 9. Agents
 
-### 판매 에이전트 (보수형, 공격형)
+### Seller agents (Conservative, Aggressive)
 
-- 같은 코드에 설정만 다르게 준다: 최소 점수, 추가 조건, 한도 공식, 기한, 신뢰 채권자 목록, 상품 가격.
-- 구매 에이전트의 요청을 받아 장부를 조회하고 `policy.ts`로 판정한 뒤 조건을 돌려준다.
-- 선불과 상환, 대납은 HSP 주문을 만들어 주고, 결제 확정을 직접 확인한 뒤 장부에 기록하고 상품을 준다.
-- 외상은 구매자(와 보증인)의 서명을 받아 `openIOU`를 호출하고 상품을 먼저 준다.
-- 기한이 지나면 `markDefault`를 호출하고, 보증인이 있으면 보증인 에이전트에게 대납을 청구한다.
+- The same code with only the configuration differing: minimum score, extra condition, limit formula, term, trusted creditor list, product prices.
+- Receives a buyer agent's request, queries the ledger, decides with `policy.ts`, and returns the conditions.
+- For prepayments, repayments and guarantor payments, it creates the HSP order, confirms payment finality itself, then records on the ledger and delivers the product.
+- For credit, it collects the signature of the buyer (and of the guarantor), calls `openIOU`, and delivers the product first.
+- Once the due date has passed, it calls `markDefault` and, if there is a guarantor, bills the guarantor agent for the guarantor payment.
 
-### 구매 에이전트 (A, B)
+### Buyer agents (A, B)
 
-- 상품을 요청하고, 받은 조건을 소유자가 정한 한도 안에서 수락하거나 다시 협상한다.
-- 외상 약정에 EIP-712로 서명한다. 보증 요청을 받으면 소유자 승인 후 보증에 서명한다.
-- 선불, 상환, 대납을 HSP로 결제한다.
+- Requests a product, and accepts the conditions it receives or renegotiates, within the limits set by its owner.
+- Signs the IOU terms with EIP-712. When it receives a guarantee request, it signs the guarantee after its owner approves.
+- Pays prepayments, repayments and guarantor payments through HSP.
 
 ### LLM
 
-- 입력은 판정 결과 JSON이다. 출력은 상대 에이전트에게 보내는 한두 문장과 사람이 읽을 근거 설명이다.
-- 예: "점수 650점, 미결제 2 USDC, 한도 6 USDC라서 4 USDC까지 외상이 가능합니다."
+- The input is the decision result as JSON. The output is one or two sentences to send to the other agent and an explanation of the reasons for a human to read.
+- Example: "With a score of 650 points, 2 USDC outstanding and a limit of 6 USDC, credit is available up to 4 USDC."
 
-### 로그
+### Logs
 
-모든 단계를 JSON 한 줄과 사람이 읽는 한 줄로 남긴다. 영상에서 이 로그가 보인다.
+Log every step as one line of JSON and one human-readable line. These logs are visible in the video.
 
-## 10. 데모 스크립트
+## 10. Demo script
 
-`dayLength`는 HSP 결제 확정에 걸리는 시간을 먼저 재고 정한다(60~120초).
+Set `dayLength` after first measuring how long HSP payment finality takes (60–120 seconds).
 
-| 장면 | 동작 | 확인할 결과 |
+| Scene | Action | Result to check |
 | --- | --- | --- |
-| 사전 | A가 보수형에 2건, 공격형에 1건 선불 (HSP 3건) | A 650점 |
-| 1 | B가 기본 리포트를 후불로 요청 → 두 판매자 거절 → 보수형에 선불 (HSP 1건) | B 500점 |
-| 2 | 가짜 판매자 지갑이 B의 결제 완료 5건을 기록 → B가 다시 요청 | 전체 기록 700점, 판매자 기준 500점, 거절 |
-| 3 | A가 후불 요청 → 두 판매자가 서로 다른 조건 제시 → 보수형에 2 USDC 외상 | 보수형 4 USDC·3일, 공격형 6 USDC·7일 |
-| 4 | A가 공격형에 심화 리포트(5 USDC) 외상 요청 → 축소 제시 → A가 보수형에 상환 (HSP 1건) | 4 USDC까지만 제시, 상환 후 A 700점 |
-| 5 | B가 A 보증으로 보수형에 2 USDC 외상 → 기한과 유예 경과 → 부도 → A가 대납 (HSP 1건) | B 200점, A 620점, A는 보수형 자격 상실 |
+| Seed | A makes 2 prepayments to Conservative and 1 to Aggressive (3 HSP payments) | A 650 points |
+| 1 | B requests the Basic report on credit → both sellers reject → B prepays Conservative (1 HSP payment) | B 500 points |
+| 2 | A fake seller wallet records 5 completed payments by B → B requests again | All-records 700 points, seller-view 500 points, rejected |
+| 3 | A requests pay-later → the two sellers offer different conditions → 2 USDC IOU with Conservative | Conservative 4 USDC · 3 days, Aggressive 6 USDC · 7 days |
+| 4 | A requests the Premium report (5 USDC) on credit from Aggressive → reduced offer → A repays Conservative (1 HSP payment) | Offer only up to 4 USDC; A 700 points after repayment |
+| 5 | B takes a 2 USDC IOU with Conservative on A's guarantee → the due date and the grace period pass → default → A pays as guarantor (1 HSP payment) | B 200 points, A 620 points, A loses eligibility with Conservative |
 
-HSP 결제는 모두 6건, 건당 2 USDC다. A 지갑에 10 USDC, B 지갑에 2 USDC가 필요하다.
+There are 6 HSP payments in total, 2 USDC each. A's wallet needs 10 USDC and B's wallet needs 2 USDC.
 
-## 11. 장부 화면
+## 11. Ledger view
 
-- 에이전트별: 전체 기록 점수, 판매자 기준 점수, 누적 결제액, 미결제 잔액
-- 외상 목록: 상태, 금액, 기한, 보증인
-- 최근 이벤트
-- HSP 실행이 실제인지 모의인지 표시
+- Per agent: all-records score, seller-view score, total paid, outstanding balance
+- IOU list: status, amount, due date, guarantor
+- Recent events
+- Whether the HSP run is live or mock
 
-일정이 밀리면 화면은 터미널 출력으로 대체한다.
+If the schedule slips, terminal output replaces the ledger view.
 
-## 12. 단계와 완료 기준
+## 12. Stages and completion criteria
 
-| 단계 | 작업 | 완료 기준 |
+| Stage | Work | Done when |
 | --- | --- | --- |
-| 0 | 저장소 초기화, 도구 설치 확인, `.env.example` | `forge --version`, `node -v` 확인 |
-| 1 | CreditLedger와 테스트 | 6절 기대값 표와 추가 확인 항목 전부 통과 |
-| 2 | `policy.ts`와 단위 테스트 | 7절 기대 결과와 일치 |
-| 3 | HspClient 인터페이스, mock, live 연결 확인 | mock으로 결제 한 건이 finalized까지 진행. live는 도구 8개 조회까지 |
-| 4 | 판매·구매 에이전트, 장면 1, 3, 4 (anvil + mock) | 스크립트가 끝까지 실행되고 점수가 기대값과 일치 |
-| 5 | 장면 2, 5 | 위와 같음 |
-| 6 | HSK 테스트넷 배포, IP 승인 후 live HSP로 재실행 | 탐색기에서 컨트랙트 확인, HSP 결제 기록(flow_id, 거래 해시) 확보 |
-| 7 | 장부 화면, README, 메인넷 배포 스크립트 | 영상 녹화 가능한 상태 |
+| 0 | Initialize the repository, check that the tools are installed, `.env.example` | `forge --version` and `node -v` checked |
+| 1 | CreditLedger and its tests | The expected-values table in section 6 and every additional check pass |
+| 2 | `policy.ts` and its unit tests | Matches the expected results in section 7 |
+| 3 | HspClient interface, mock, live connection check | With mock, one payment proceeds to finalized. For live, as far as listing the 8 tools |
+| 4 | Seller and buyer agents, scenes 1, 3, 4 (anvil + mock) | The scripts run to the end and the scores match the expected values |
+| 5 | Scenes 2, 5 | Same as above |
+| 6 | Deploy to HSK testnet; after IP approval, rerun with live HSP | Contract confirmed in the explorer; HSP payment records (flow_id, transaction hash) obtained |
+| 7 | Ledger view, README, mainnet deployment script | Ready to record the video |
 
-4단계까지가 최소 제출 범위다. 일정이 밀리면 빼는 순서는 장부 화면 → 장면 2 → 장면 5다.
+Up to stage 4 is the minimum scope for submission. If the schedule slips, the order in which to cut is ledger view → scene 2 → scene 5.
 
-## 13. 환경 변수 (.env.example)
+## 13. Environment variables (.env.example)
 
 ```
 HSP_MODE=mock                 # mock | live
 HSP_MCP_URL=https://mcp-qa.hashkeymerchant.com/
-TEAM_NAME=                    # HSP merchant_name, 생성과 조회에 같은 값
-LEDGER_RPC_URL=               # anvil, HSK 테스트넷 또는 메인넷
+TEAM_NAME=                    # HSP merchant_name; same value for creating and querying
+LEDGER_RPC_URL=               # anvil, HSK testnet or mainnet
 LEDGER_ADDRESS=
 DAY_LENGTH_SECONDS=60
-SELLER_CONSERVATIVE_KEY=      # 테스트 전용 지갑
+SELLER_CONSERVATIVE_KEY=      # test-only wallet
 SELLER_AGGRESSIVE_KEY=
 BUYER_A_KEY=
 BUYER_B_KEY=
-FAKE_SELLER_KEY=              # 장면 2용
-ANTHROPIC_API_KEY=            # 선택
+FAKE_SELLER_KEY=              # for scene 2
+ANTHROPIC_API_KEY=            # optional
 ```
 
-## 14. 고정 정보
+## 14. Fixed information
 
-| 항목 | 값 |
+| Item | Value |
 | --- | --- |
-| HSK 메인넷 | 체인 ID 177, RPC https://mainnet.hsk.xyz, 탐색기 https://hsk.blockscout.com |
-| HSK 테스트넷 | 체인 ID 133, RPC https://testnet.hsk.xyz, 탐색기 https://testnet-explorer.hsk.xyz |
-| HSP MCP | https://mcp-qa.hashkeymerchant.com/ , 설정 키 `hsp-agentic-payment` |
-| HSP 가이드 | https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide |
-| 테스트 토큰 안내 | https://dorahacks.io/hackathon/hskchainseoul/testnet-faucet-&-tokens |
-| HSP API 문서 | https://hashkey-merchant.github.io/#/ |
+| HSK mainnet | Chain ID 177, RPC https://mainnet.hsk.xyz, explorer https://hsk.blockscout.com |
+| HSK testnet | Chain ID 133, RPC https://testnet.hsk.xyz, explorer https://testnet-explorer.hsk.xyz |
+| HSP MCP | https://mcp-qa.hashkeymerchant.com/ , config key `hsp-agentic-payment` |
+| HSP guide | https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide |
+| Test token guide | https://dorahacks.io/hackathon/hskchainseoul/testnet-faucet-&-tokens |
+| HSP API docs | https://hashkey-merchant.github.io/#/ |
 
-## 15. README에 반드시 적을 것
+## 15. What the README must state
 
-- 한 줄 소개와 차별점 세 가지
-- 실행 방법
-- 컨트랙트 주소와 탐색기 링크 (테스트넷, 배포했으면 메인넷)
-- HSP 결제 기록: flow_id, 거래 해시, 실행 네트워크
-- 무엇이 실제 실행이고 무엇이 모의 실행인지
-- 이번 범위에서 뺀 것: 사용량 기반 후불, 담보, 연체 이자, 시간 경과에 따른 감점 소멸, 구매자의 이의 제기, 거래 금액 비공개
+- A one-line introduction and the three differentiators
+- How to run it
+- Contract address and explorer link (testnet, and mainnet if deployed)
+- HSP payment records: flow_id, transaction hash, network it ran on
+- What is a live run and what is a mock run
+- Left out of this scope: usage-based pay-later, collateral, interest on late repayments, penalties that fade over time, buyer disputes, private transaction amounts

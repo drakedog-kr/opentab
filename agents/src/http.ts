@@ -1,4 +1,4 @@
-/** 에이전트끼리 주고받는 작은 JSON HTTP 서버와 클라이언트. */
+/** A small JSON HTTP server and client that the agents use to talk to each other. */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { jsonSafe } from "./log.js";
@@ -10,7 +10,7 @@ export interface Served {
   close(): Promise<void>;
 }
 
-/** routes의 키는 "POST /quote" 같은 "메서드 경로" */
+/** Keys of routes are "METHOD path", such as "POST /quote" */
 export function serve(routes: Record<string, Handler>, port = 0, corsOpen = false): Promise<Served> {
   const server: Server = createServer(async (req, res) => {
     const send = (code: number, payload: unknown) => {
@@ -22,7 +22,7 @@ export function serve(routes: Record<string, Handler>, port = 0, corsOpen = fals
     try {
       const path = (req.url ?? "/").split("?")[0];
       const handler = routes[`${req.method} ${path}`];
-      if (!handler) return send(404, { error: `없는 경로: ${req.method} ${path}` });
+      if (!handler) return send(404, { error: `Unknown route: ${req.method} ${path}` });
       let raw = "";
       for await (const chunk of req) raw += chunk;
       const body = raw ? JSON.parse(raw) : {};

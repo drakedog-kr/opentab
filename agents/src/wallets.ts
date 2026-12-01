@@ -1,8 +1,8 @@
-/** 역할별 지갑. 키는 .env에서 읽는다. anvil(chainId 31337)에서만 공개 테스트 키로 대신한다. */
+/** One wallet per role. Keys are read from .env. Only on anvil (chainId 31337) are the public test keys used instead. */
 import type { Hex, LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
-/** anvil이 기본으로 주는 공개 테스트 키. 실제 자금에 절대 쓰지 않는다. */
+/** The public test keys anvil provides by default. Never use them for real funds. */
 const ANVIL_KEYS: Hex[] = [
   "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
@@ -28,9 +28,9 @@ export function loadWallets(isAnvil: boolean, optional: Role[] = []): Wallets {
   const acct = (role: Role, i: number): LocalAccount => {
     const key = process.env[role]?.trim();
     if (key) return privateKeyToAccount((key.startsWith("0x") ? key : `0x${key}`) as Hex);
-    // anvil이거나, 없어도 되는 역할이면 공개 테스트 키로 자리를 채운다
+    // On anvil, or for a role that is optional, fill the slot with a public test key
     if (isAnvil || optional.includes(role)) return privateKeyToAccount(ANVIL_KEYS[i]!);
-    throw new Error(`${role}가 .env에 없습니다. anvil이 아닌 체인에서는 테스트 전용 지갑 키가 필요합니다.`);
+    throw new Error(`${role} is missing from .env. On a chain other than anvil, test-only wallet keys are required.`);
   };
   const [deployer, conservative, aggressive, A, B, fake] = ROLES.map((r, i) => acct(r, i)) as [
     LocalAccount,

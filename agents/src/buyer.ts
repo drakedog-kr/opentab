@@ -1,9 +1,9 @@
 /**
- * 구매 에이전트.
+ * Buyer agent.
  *
- * - 상품을 요청하고, 받은 조건을 소유자가 정한 한도 안에서 수락하거나 거절한다.
- * - 외상 약정에 EIP-712로 서명한다. 보증 요청을 받으면 소유자 승인 후 보증에 서명한다.
- * - 선불, 상환, 대납을 HSP로 결제한다. 서명 전과 제출 전에 사람의 승인을 받는다.
+ * - Requests a product and accepts or declines the conditions it receives, within the limits set by the owner.
+ * - Signs the IOU terms with EIP-712. On a guarantee request, signs the guarantee after the owner approves.
+ * - Pays prepayments, repayments and guarantor payments through HSP. Gets human approval before signing and before submitting.
  */
 import type { Address, Hex, LocalAccount } from "viem";
 import type { ApproveFn } from "./approve.js";
@@ -22,15 +22,15 @@ import {
   type SettleResult,
 } from "./seller.js";
 
-/** 소유자가 정한 한도. 에이전트는 이 안에서만 움직인다 */
+/** Limits set by the owner. The agent acts only within them */
 export interface OwnerLimits {
-  /** 한 번에 결제할 수 있는 최대 금액 */
+  /** Maximum amount it can pay in a single payment */
   maxPaymentRaw: bigint;
-  /** 한 건의 외상으로 질 수 있는 최대 금액 */
+  /** Maximum amount it can owe on a single IOU */
   maxCreditRaw: bigint;
-  /** 한 건의 보증으로 설 수 있는 최대 금액. 0이면 보증을 서지 않는다 */
+  /** Maximum amount it can guarantee on a single IOU. 0 means it gives no guarantee */
   maxGuaranteeRaw: bigint;
-  /** 보증을 서 줄 수 있는 상대 (소문자 주소). 비어 있으면 누구에게도 서지 않는다 */
+  /** Buyers it can guarantee (lowercase addresses). Empty means it guarantees no one */
   guaranteeFor: string[];
 }
 
@@ -45,9 +45,9 @@ export interface SellerRef {
   info: SellerInfo;
 }
 
-const PAY_LABEL: Record<OrderKind, string> = { prepaid: "선불", repayment: "상환", guarantor_payment: "보증 대납" };
+const PAY_LABEL: Record<OrderKind, string> = { prepaid: "prepayment", repayment: "repayment", guarantor_payment: "guarantor payment" };
 
-/** 제출은 끝났고 확정을 기다리는 결제 */
+/** A payment that has been submitted and is waiting for finality */
 export interface PendingPayment {
   seller: SellerRef;
   kind: OrderKind;
@@ -73,7 +73,7 @@ export class BuyerAgent {
     readonly approve: ApproveFn,
     readonly log: LogFn,
   ) {
-    this.actor = `구매자:${cfg.name}`;
+    this.actor = `Buyer:${cfg.name}`;
   }
 
   get address(): Address {
@@ -84,15 +84,15 @@ export class BuyerAgent {
     return { url, info: await get<SellerInfo>(`${url}/info`) };
   }
 
-  // ---------------------------------------------------------------- 후불
+  // ---------------------------------------------------------------- Pay-later
 
-  /** 후불(외상)을 요청하고 판매자의 조건을 받는다 */
+  /** Requests pay-later (credit) and receives the seller's conditions */
   async requestCredit(seller: SellerRef, productId: string, guarantor?: GuarantorRef): Promise<QuoteResponse> {
     const product = seller.info.products.find((p) => p.id === productId);
     this.log(
       this.actor,
       "buyer.request_credit",
-      `${seller.info.name} 판매자에게 ${product?.title ?? productId} 후불 요청` + (guarantor ? ` (보증인 ${short(guarantor.address)})` : ""),
+      `Requesting ${product?.title ?? productId} on pay-later from the ${seller.info.name} seller` + (guarantor ? ` (guarantor ${short(guarantor.address)})` : ""),
       { seller: seller.info.name, product: productId, guarantor: guarantor?.address ?? null },
     );
     const quote = await post<QuoteResponse>(`${seller.url}/quote`, {
@@ -101,36 +101,36 @@ export class BuyerAgent {
       guarantor: guarantor?.address,
     });
     quote.decision = reviveDecision(quote.decision);
-    this.log(this.actor, "buyer.offer_received", `${seller.info.name} 판매자의 답: ${quote.explanation.message}`, {
+    this.log(this.actor, "buyer.offer_received", `Answer from the ${seller.info.name} seller: ${quote.explanation.message}`, {
       seller: seller.info.name,
       decision: quote.decision,
     });
     return quote;
   }
 
-  /** 승인된 조건을 수락한다: 약정에 서명하고(보증이면 보증인 서명도 받아) 외상을 연다 */
+  /** Accepts the approved conditions: signs the terms (and, for a guarantee, gets the guarantor's signature too) and opens the IOU */
   async acceptCredit(seller: SellerRef, quote: QuoteResponse, guarantor?: GuarantorRef): Promise<CreditResponse> {
-    if (!quote.terms) throw new Error("수락할 약정이 없습니다 (승인되지 않은 요청).");
+    if (!quote.terms) throw new Error("There are no terms to accept (the request was not approved).");
     const terms = termsFromWire(quote.terms);
 
-    // 소유자 한도와 약정 내용 확인
-    if (!sameAddr(terms.buyer, this.address)) throw new Error("약정의 구매자가 내가 아닙니다.");
-    if (!sameAddr(terms.creditor, seller.info.address)) throw new Error("약정의 채권자가 이 판매자가 아닙니다.");
-    if (terms.amount !== BigInt(quote.priceRaw)) throw new Error("약정 금액이 상품 가격과 다릅니다.");
+    // Check the owner limits and the contents of the terms
+    if (!sameAddr(terms.buyer, this.address)) throw new Error("The buyer in the terms is not this agent.");
+    if (!sameAddr(terms.creditor, seller.info.address)) throw new Error("The creditor in the terms is not this seller.");
+    if (terms.amount !== BigInt(quote.priceRaw)) throw new Error("The amount in the terms differs from the product price.");
     if (terms.amount > this.cfg.limits.maxCreditRaw) {
-      throw new Error(`소유자 한도 초과: 외상 ${formatUsdc(terms.amount)} USDC > ${formatUsdc(this.cfg.limits.maxCreditRaw)} USDC`);
+      throw new Error(`Over the owner limit: credit ${formatUsdc(terms.amount)} USDC > ${formatUsdc(this.cfg.limits.maxCreditRaw)} USDC`);
     }
     const guaranteed = !sameAddr(terms.guarantor, ZERO_ADDRESS);
     if (guaranteed && (!guarantor || !sameAddr(guarantor.address, terms.guarantor))) {
-      throw new Error("약정의 보증인이 요청한 보증인과 다릅니다.");
+      throw new Error("The guarantor in the terms differs from the guarantor that was requested.");
     }
 
     const buyerSig = await this.ledger.signTerms(this.cfg.account, terms);
-    this.log(this.actor, "buyer.sign_terms", `외상 약정 서명: ${formatUsdc(terms.amount)} USDC, 기한 ${terms.termDays}일`, { terms: quote.terms });
+    this.log(this.actor, "buyer.sign_terms", `Signed the IOU terms: ${formatUsdc(terms.amount)} USDC, ${terms.termDays}-day term`, { terms: quote.terms });
 
     let guarantorSig: Hex | undefined;
     if (guaranteed) {
-      this.log(this.actor, "buyer.ask_guarantee", `${short(terms.guarantor)}에게 보증 서명 요청`, { guarantor: terms.guarantor });
+      this.log(this.actor, "buyer.ask_guarantee", `Asking ${short(terms.guarantor)} to sign the guarantee`, { guarantor: terms.guarantor });
       const res = await post<{ guarantorSig: Hex }>(`${guarantor!.url}/guarantee-request`, {
         terms: quote.terms,
         sellerName: seller.info.name,
@@ -144,7 +144,7 @@ export class BuyerAgent {
       buyerSig,
       guarantorSig,
     });
-    this.log(this.actor, "buyer.credit_opened", `외상 #${credit.iouId} 성립. 상품 수령: ${credit.delivery.title}`, {
+    this.log(this.actor, "buyer.credit_opened", `IOU #${credit.iouId} opened. Product received: ${credit.delivery.title}`, {
       iou_id: credit.iouId,
       due_at: credit.dueAt,
       delivery: credit.delivery,
@@ -152,14 +152,14 @@ export class BuyerAgent {
     return credit;
   }
 
-  // ---------------------------------------------------------------- HSP 결제
+  // ---------------------------------------------------------------- HSP payments
 
-  /** 선불로 구매한다 */
+  /** Buys with a prepayment */
   async prepay(seller: SellerRef, productId: string): Promise<SettleResult> {
     return this.pay(seller, "prepaid", { productId });
   }
 
-  /** 외상을 상환한다 */
+  /** Repays an IOU */
   async repay(seller: SellerRef, iouId: string | bigint): Promise<SettleResult> {
     return this.pay(seller, "repayment", { iouId: iouId.toString() });
   }
@@ -168,27 +168,27 @@ export class BuyerAgent {
     return this.finishPayment(await this.startPayment(seller, kind, extra));
   }
 
-  /** 선불 결제를 제출까지만 한다. 확정은 finishPayment()로 기다린다 (여러 건을 함께 기다릴 때 쓴다). */
+  /** Takes a prepayment only as far as submission. Finality is awaited with finishPayment() (used to wait for several payments together). */
   startPrepay(seller: SellerRef, productId: string): Promise<PendingPayment> {
     return this.startPayment(seller, "prepaid", { productId });
   }
 
-  /** 주문을 받고, 사람의 승인을 거쳐 서명하고 제출한다 */
+  /** Gets an order, then signs and submits it after human approval */
   private async startPayment(seller: SellerRef, kind: OrderKind, extra: { productId?: string; iouId?: string }): Promise<PendingPayment> {
     const label = PAY_LABEL[kind];
     for (let attempt = 1; ; attempt++) {
       const order = await post<OrderResponse>(`${seller.url}/orders`, { kind, payer: this.address, ...extra });
       const amount = BigInt(order.amountRaw);
       if (amount > this.cfg.limits.maxPaymentRaw) {
-        throw new Error(`소유자 한도 초과: 결제 ${formatUsdc(amount)} USDC > ${formatUsdc(this.cfg.limits.maxPaymentRaw)} USDC`);
+        throw new Error(`Over the owner limit: payment ${formatUsdc(amount)} USDC > ${formatUsdc(this.cfg.limits.maxPaymentRaw)} USDC`);
       }
-      this.log(this.actor, "buyer.pay_start", `${seller.info.name} 판매자에게 ${label} ${formatUsdc(amount)} USDC 결제 시작 (flow_id ${order.flowId})`, {
+      this.log(this.actor, "buyer.pay_start", `Starting a ${label} of ${formatUsdc(amount)} USDC to the ${seller.info.name} seller (flow_id ${order.flowId})`, {
         kind,
         seller: seller.info.name,
         flow_id: order.flowId,
         amount_raw: amount,
         hsp: this.hsp.mode,
-        // 실행이 중간에 끝났을 때 이 결제를 이어받는 데 쓴다 (scripts/lib/recover.ts)
+        // Used to resume this payment when a run ends partway (scripts/lib/recover.ts)
         payer: this.address,
         product_id: extra.productId ?? null,
         iou_id: extra.iouId ?? null,
@@ -207,9 +207,9 @@ export class BuyerAgent {
           actor: this.actor,
         });
       } catch (e) {
-        // 승인이 늦어 주문의 유효 기한이 얼마 남지 않았다. 제출한 것은 없으니 새 주문을 한 번 받는다.
+        // Approval came late and the order is close to its expiry. Nothing was submitted, so get a new order once.
         if (!(e instanceof OrderStale) || attempt >= 2) throw e;
-        this.log(this.actor, "buyer.order_stale", `승인을 기다리는 사이 주문의 유효 기한(${e.expiresAt})이 가까워짐. 제출하지 않고 새 주문을 받습니다`, {
+        this.log(this.actor, "buyer.order_stale", `The order expiry (${e.expiresAt}) came close while waiting for approval. Not submitting; getting a new order`, {
           flow_id: order.flowId,
           expires_at: e.expiresAt,
         });
@@ -219,12 +219,12 @@ export class BuyerAgent {
     }
   }
 
-  /** 앞선 실행에서 제출까지 끝낸 결제의 확정을 이어서 기다린다. 다시 결제하지 않는다 */
+  /** Resumes waiting for finality of a payment already submitted in an earlier run. Does not pay again */
   resumePayment(seller: SellerRef, kind: OrderKind, flowId: string): Promise<SettleResult> {
     return this.finishPayment({ seller, kind, label: PAY_LABEL[kind], flowId });
   }
 
-  /** 확정은 판매자가 직접 확인한다. 확정되어 장부에 기록될 때까지 다시 묻는다. */
+  /** The seller confirms finality itself. Asks again until the payment is finalized and recorded on the ledger. */
   async finishPayment(p: PendingPayment): Promise<SettleResult> {
     let failures = 0;
     for (;;) {
@@ -233,9 +233,9 @@ export class BuyerAgent {
         res = await post<SettleResult>(`${p.seller.url}/settle`, { flowId: p.flowId, waitMs: 30_000 });
         failures = 0;
       } catch (e) {
-        // 결제는 이미 제출됐다. 판매자 쪽의 일시적 오류일 수 있으니 몇 번은 다시 묻는다.
+        // The payment is already submitted. It may be a temporary error on the seller side, so ask again a few times.
         if (++failures >= 3) throw e;
-        this.log(this.actor, "buyer.settle_retry", `${p.seller.info.name} 판매자의 확인이 실패함 (${(e as Error).message.split("\n")[0]}). 다시 묻습니다 (${failures}/3)`, {
+        this.log(this.actor, "buyer.settle_retry", `Confirmation by the ${p.seller.info.name} seller failed (${(e as Error).message.split("\n")[0]}). Asking again (${failures}/3)`, {
           flow_id: p.flowId,
           error: (e as Error).message,
         });
@@ -246,7 +246,7 @@ export class BuyerAgent {
         this.log(
           this.actor,
           "buyer.pay_done",
-          `${p.seller.info.name} 판매자에게 ${p.label} 완료` + (res.delivery ? `. 상품 수령: ${res.delivery.title}` : ""),
+          `Completed the ${p.label} to the ${p.seller.info.name} seller` + (res.delivery ? `. Product received: ${res.delivery.title}` : ""),
           { kind: p.kind, flow_id: p.flowId, payment_ref: res.paymentRef, ledger_tx: res.txHash },
         );
         return res;
@@ -254,33 +254,33 @@ export class BuyerAgent {
     }
   }
 
-  // ---------------------------------------------------------------- 보증 (수신)
+  // ---------------------------------------------------------------- Guarantee (incoming)
 
-  /** 보증 요청을 받는다. 소유자 한도를 확인하고, 소유자 승인 후 서명한다. */
+  /** Receives a guarantee request. Checks the owner limits and signs after the owner approves. */
   async handleGuaranteeRequest(req: { terms: TermsWire; sellerName?: string }): Promise<{ guarantorSig: Hex }> {
     const terms = termsFromWire(req.terms);
     const lim = this.cfg.limits;
     const refuse = (why: string) => {
-      this.log(this.actor, "guarantor.refuse", `보증 거절: ${why}`, { terms: req.terms });
-      return new Error(`보증 거절: ${why}`);
+      this.log(this.actor, "guarantor.refuse", `Guarantee refused: ${why}`, { terms: req.terms });
+      return new Error(`Guarantee refused: ${why}`);
     };
-    if (!sameAddr(terms.guarantor, this.address)) throw refuse("약정의 보증인이 내가 아님");
-    if (!lim.guaranteeFor.includes(terms.buyer.toLowerCase())) throw refuse("소유자가 허용한 상대가 아님");
+    if (!sameAddr(terms.guarantor, this.address)) throw refuse("the guarantor in the terms is not this agent");
+    if (!lim.guaranteeFor.includes(terms.buyer.toLowerCase())) throw refuse("the buyer is not one the owner allows");
     if (terms.amount > lim.maxGuaranteeRaw) {
-      throw refuse(`소유자 한도 초과 (${formatUsdc(terms.amount)} > ${formatUsdc(lim.maxGuaranteeRaw)} USDC)`);
+      throw refuse(`over the owner limit (${formatUsdc(terms.amount)} > ${formatUsdc(lim.maxGuaranteeRaw)} USDC)`);
     }
 
-    const ok = await this.approve(`[${this.cfg.name}의 소유자] 보증 서명`, {
-      "보증 대상(구매자)": terms.buyer,
-      "판매자(채권자)": `${req.sellerName ?? ""} ${terms.creditor}`.trim(),
-      금액: `${formatUsdc(terms.amount)} USDC`,
-      기한: `${terms.termDays}일`,
-      주의: "구매자가 부도나면 이 금액을 대신 갚아야 하고 신용 점수가 80점 깎입니다",
+    const ok = await this.approve(`[Owner of ${this.cfg.name}] Sign guarantee`, {
+      "Guaranteed party (buyer)": terms.buyer,
+      "Seller (creditor)": `${req.sellerName ?? ""} ${terms.creditor}`.trim(),
+      Amount: `${formatUsdc(terms.amount)} USDC`,
+      Term: `${terms.termDays} day${terms.termDays === 1n ? "" : "s"}`,
+      Warning: "If the buyer defaults, this agent must pay this amount instead and its credit score drops by 80 points",
     });
-    if (!ok) throw refuse("소유자가 승인하지 않음");
+    if (!ok) throw refuse("the owner did not approve");
 
     const guarantorSig = await this.ledger.signTerms(this.cfg.account, terms);
-    this.log(this.actor, "guarantor.sign", `${short(terms.buyer)}의 외상 ${formatUsdc(terms.amount)} USDC를 보증 (소유자 승인 후 서명)`, {
+    this.log(this.actor, "guarantor.sign", `Guaranteed the ${formatUsdc(terms.amount)} USDC IOU of ${short(terms.buyer)} (signed after owner approval)`, {
       buyer: terms.buyer,
       creditor: terms.creditor,
       amount_raw: terms.amount,
@@ -288,18 +288,18 @@ export class BuyerAgent {
     return { guarantorSig };
   }
 
-  /** 대납 청구를 받는다. 장부에서 사실인지 확인한 뒤 뒤에서 결제한다. whenIdle()로 끝을 기다릴 수 있다. */
+  /** Receives a guarantor payment claim. Verifies it against the ledger, then pays in the background. whenIdle() waits for it to finish. */
   async handleClaim(req: { iouId: string; sellerUrl: string; sellerAddress: string }): Promise<{ accepted: boolean }> {
     const iou = await this.ledger.getIOU(BigInt(req.iouId));
     const refuse = (why: string) => {
-      this.log(this.actor, "guarantor.claim_refused", `대납 청구 거절: ${why}`, { iou_id: req.iouId });
-      return new Error(`대납 청구 거절: ${why}`);
+      this.log(this.actor, "guarantor.claim_refused", `Guarantor payment claim refused: ${why}`, { iou_id: req.iouId });
+      return new Error(`Guarantor payment claim refused: ${why}`);
     };
-    if (iou.status !== "GuarantorDue") throw refuse(`장부 상태가 대납 대기가 아님 (${iou.status})`);
-    if (!sameAddr(iou.guarantor, this.address)) throw refuse("이 외상의 보증인이 아님");
-    if (!sameAddr(iou.creditor, req.sellerAddress)) throw refuse("청구한 판매자가 이 외상의 채권자가 아님");
+    if (iou.status !== "GuarantorDue") throw refuse(`the ledger status is not awaiting guarantor payment (${iou.status})`);
+    if (!sameAddr(iou.guarantor, this.address)) throw refuse("not the guarantor of this IOU");
+    if (!sameAddr(iou.creditor, req.sellerAddress)) throw refuse("the claiming seller is not the creditor of this IOU");
 
-    this.log(this.actor, "guarantor.claim_received", `외상 #${iou.id} 대납 청구 수신. 장부에서 부도와 보증 사실 확인. ${formatUsdc(iou.amount)} USDC 대납 진행`, {
+    this.log(this.actor, "guarantor.claim_received", `Received the guarantor payment claim for IOU #${iou.id}. Default and guarantee verified on the ledger. Proceeding with the guarantor payment of ${formatUsdc(iou.amount)} USDC`, {
       iou_id: iou.id,
       buyer: iou.buyer,
       amount_raw: iou.amount,
@@ -308,13 +308,13 @@ export class BuyerAgent {
 
     const task = (async () => {
       const seller = await this.discover(req.sellerUrl);
-      if (!sameAddr(seller.info.address, iou.creditor)) throw refuse("판매자 주소 불일치");
+      if (!sameAddr(seller.info.address, iou.creditor)) throw refuse("seller address mismatch");
       return this.pay(seller, "guarantor_payment", { iouId: req.iouId });
     })();
     const tracked = task
       .catch((e) => {
-        const why = e instanceof ApprovalDenied ? "소유자가 승인하지 않음" : (e as Error).message;
-        this.log(this.actor, "guarantor.payment_failed", `대납 실패: ${why}`, { iou_id: req.iouId });
+        const why = e instanceof ApprovalDenied ? "the owner did not approve" : (e as Error).message;
+        this.log(this.actor, "guarantor.payment_failed", `Guarantor payment failed: ${why}`, { iou_id: req.iouId });
         this.lastBackgroundError = e as Error;
       })
       .finally(() => this.background.delete(tracked));
@@ -324,7 +324,7 @@ export class BuyerAgent {
 
   lastBackgroundError?: Error;
 
-  /** 뒤에서 진행 중인 결제가 모두 끝날 때까지 기다린다 */
+  /** Waits until every payment running in the background has finished */
   async whenIdle(): Promise<void> {
     while (this.background.size > 0) await Promise.all([...this.background]);
     if (this.lastBackgroundError) {

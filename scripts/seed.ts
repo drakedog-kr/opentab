@@ -1,10 +1,10 @@
-/** 사전 준비: A가 보수형에 2건, 공격형에 1건 선불 (HSP 3건). 결과: A 650점. */
+/** Seed: A makes 2 prepayments to Conservative and 1 to Aggressive (3 HSP payments). Result: A at 650 points. */
 import { banner } from "../agents/src/log.js";
 import { isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function seed(w: World) {
-  banner("사전 준비: A가 선불 3건으로 이력을 쌓는다 (보수형 2, 공격형 1)");
-  // 세 건을 차례로 승인·제출한 뒤, 확정은 함께 기다린다 (실제 HSP는 확정에 시간이 걸린다)
+  banner("Seed: A builds a history with 3 prepayments (2 to Conservative, 1 to Aggressive)");
+  // The three are approved and submitted in turn, then their finality is awaited together (live HSP takes time to finalize)
   const pending = [
     await w.A.startPrepay(w.refs.conservative, "basic"),
     await w.A.startPrepay(w.refs.conservative, "basic"),
