@@ -53,6 +53,8 @@ export interface World {
   trusted: Address[];
   refs: { conservative: SellerRef; aggressive: SellerRef };
   dayLength: number;
+  /** 이 실행의 로그 파일 (JSONL) */
+  logFile: string;
   /** n일(+여유 초)이 지나게 한다. anvil은 시간을 돌리고, 그 밖의 체인은 실제로 기다린다 */
   passDays(days: number, extraSeconds?: number): Promise<void>;
   expectScore(agent: BuyerAgent, expected: { seller?: number; all?: number; outstanding?: bigint }): Promise<void>;
@@ -158,8 +160,8 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       finalityFallback.chainVerifier = rpcChainVerifier(paymentRpcUrl(Number(token.chain_id)));
     }
   }
-  if (hsp instanceof MockHspClient && process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1") {
-    // 실제 서버에서 본 현상(확정된 주문 조회 시 30001)을 모의로 재현할 때: 대체 경로도 모의 기록으로 확인한다
+  if (hsp instanceof MockHspClient && (process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1" || process.env.MOCK_HSP_TIMEOUT_AFTER_INCLUDED === "1")) {
+    // 실제 서버에서 본 현상(확정 뒤 30001, 주문 만료 뒤 payment timeout)을 모의로 재현할 때: 대체 경로도 모의 기록으로 확인한다
     const mock = hsp;
     finalityFallback = {
       gatewayFetcher: async (flowId) => mock.gatewayRecord(flowId),
@@ -242,6 +244,7 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     trusted,
     refs,
     dayLength,
+    logFile,
 
     async passDays(days, extraSeconds = 2) {
       const seconds = days * dayLength + extraSeconds;

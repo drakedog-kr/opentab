@@ -111,6 +111,19 @@ export interface OrderResponse {
   token: string;
   tokenSymbol: string;
   protocol: string;
+  /** 주문의 유효 기한 (ISO 시각) */
+  expiresAt?: string;
+}
+
+/** 앞선 실행에서 만든 주문을 다시 넘겨받을 때의 모양 */
+export interface RestoredOrder {
+  kind: OrderKind;
+  order: Order;
+  payer: Address;
+  productId?: string;
+  iouId?: bigint;
+  /** 앞선 실행에서 query_payment로 마지막으로 본 상태 */
+  waitState?: WaitState;
 }
 
 export interface SettleResult {
@@ -342,7 +355,27 @@ export class SellerAgent {
       token: order.token,
       tokenSymbol: order.tokenSymbol,
       protocol: order.protocol,
+      expiresAt: order.expiresAt,
     };
+  }
+
+  /**
+   * 앞선 실행(프로세스)에서 이 판매자가 만든 주문을 다시 넘겨받는다. 주문 기록은 메모리에만 있어서,
+   * 결제가 제출된 뒤 프로세스가 끝나면 사라진다. 넘겨받은 뒤의 확정 확인과 장부 기록은 settle()이 평소대로 한다.
+   */
+  restoreOrder(r: RestoredOrder): void {
+    const { order } = r;
+    if (!sameAddr(order.payTo, this.address)) throw new Error(`이 판매자의 주문이 아닙니다: 수취 주소 ${order.payTo}`);
+    if (order.merchantName !== this.cfg.merchantName) throw new Error(`상점 이름이 다릅니다: ${order.merchantName}`);
+    if (order.mode !== this.hsp.mode) throw new Error(`HSP 실행 방식이 다릅니다: 주문은 ${order.mode}, 지금은 ${this.hsp.mode}`);
+    if (this.orders.has(order.flowId)) throw new Error(`이미 가지고 있는 주문입니다: ${order.flowId}`);
+    if (r.kind === "prepaid") {
+      const product = this.product(r.productId ?? "");
+      if (product.priceRaw !== order.amountRaw) throw new Error(`주문 금액이 상품 가격과 다릅니다: ${order.amountRaw} / ${product.priceRaw}`);
+    } else if (r.iouId === undefined) {
+      throw new Error("상환과 대납 주문은 외상 번호가 있어야 합니다.");
+    }
+    this.orders.set(order.flowId, { kind: r.kind, order, payer: r.payer, productId: r.productId, iouId: r.iouId, waitState: r.waitState });
   }
 
   /**

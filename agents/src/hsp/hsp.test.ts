@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { HSP_ERR_QUOTE_EXPIRED, HSP_TOOLS, HspError, buildArgs, selectPayToken } from "./client.js";
 import type { ChainCheck, ChainVerifier } from "./chainFinality.js";
-import { HspQueryUnavailable, PaymentFailed, WaitTimeout, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
+import { HspQueryUnavailable, OrderStale, PaymentFailed, WaitTimeout, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
 import { MockHspClient, parseUsd } from "./mock.js";
 
 const noLog = () => {};
@@ -501,6 +501,81 @@ describe("확정 시점부터 HSP 조회가 30001 오류를 낼 때", () => {
     });
     expect(fin.finalitySource).toBe("hsp");
     expect(verifier.calls.length).toBe(0);
+  });
+});
+
+describe("주문의 유효 기한이 결제 도중에 지나 조회가 payment timeout을 낼 때", () => {
+  const seller = privateKeyToAccount(generatePrivateKey());
+  const buyer = privateKeyToAccount(generatePrivateKey());
+  const pay = { account: buyer, expectedPayTo: seller.address, amountRaw: 2n * USDC, maxFeeRaw: 0n, approve: yes, log: noLog, actor: "b" };
+  const chainOk: ChainVerifier = {
+    rpcUrl: "stub",
+    check: async () => ({ success: true, transferredRaw: 2n * USDC, blockNumber: 100n, finalizedBlock: 120n, finalized: true }),
+  };
+
+  async function submitted() {
+    const hsp = new MockHspClient({ stepMs: 15, timeoutAfterIncluded: true });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    await payOrder(hsp, { ...pay, flowId: order.flowId });
+    return { hsp, order };
+  }
+
+  it("기본(대체 경로 꺼짐): 확정을 확인하지 못했다고 알리고 멈춘다", async () => {
+    const { hsp, order } = await submitted();
+    const wait = waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 5, actor: "s", log: noLog });
+    await expect(wait).rejects.toBeInstanceOf(HspQueryUnavailable);
+    await expect(wait).rejects.toThrow(/payment-included 이후 조회 오류/);
+    await expect(wait).rejects.toThrow(/payment timeout/);
+  });
+
+  it("대체 경로 켜짐: 게이트웨이의 결제 기록과 체인으로 확정을 확인한다", async () => {
+    const { hsp, order } = await submitted();
+    const fin = await waitFinalized(hsp, {
+      flowId: order.flowId,
+      merchantName: "team",
+      intervalMs: 5,
+      actor: "s",
+      log: noLog,
+      paymentRequestId: order.paymentRequestId,
+      fallback: {
+        gateway: async (flowId) => hsp.gatewayRecord(flowId),
+        chain: { verifier: chainOk, token: order.token, payer: buyer.address, payTo: seller.address, minRaw: 2n * USDC },
+      },
+    });
+    expect(fin.finalitySource).toBe("hsp-gateway+onchain");
+    expect(fin.mcp?.lastStatus).toBe("payment-included");
+    expect(fin.mcp?.error).toMatch(/payment timeout/);
+    expect(verifySettlement(fin.response, { order, payer: buyer.address }).paidRaw).toBe(2n * USDC);
+  });
+
+  it("앞선 상태를 모르는 채로 이어받아도(재시작) 게이트웨이 기록으로 확인한다", async () => {
+    const { hsp, order } = await submitted();
+    await new Promise((r) => setTimeout(r, 120)); // 이미 확정된 뒤에 처음 조회한다
+    const fin = await waitFinalized(hsp, {
+      flowId: order.flowId,
+      merchantName: "team",
+      intervalMs: 5,
+      actor: "s",
+      log: noLog,
+      paymentRequestId: order.paymentRequestId,
+      fallback: { gateway: async (flowId) => hsp.gatewayRecord(flowId) },
+    });
+    expect(fin.finalitySource).toBe("hsp-gateway");
+    expect(fin.mcp?.lastStatus).toBe("조회 못 함");
+  });
+
+  it("승인이 늦어 유효 기한이 얼마 남지 않았으면 서명도 제출도 하지 않는다", async () => {
+    const hsp = new MockHspClient({ stepMs: 15 });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    expect(Date.parse(order.expiresAt!)).toBeGreaterThan(Date.now() + 60 * 60_000);
+    const events: string[] = [];
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString();
+    await expect(payOrder(hsp, { ...pay, flowId: order.flowId, expiresAt: soon, log: (_a, e) => events.push(e) })).rejects.toBeInstanceOf(OrderStale);
+    expect(events).not.toContain("hsp.sign");
+    expect(events).not.toContain("hsp.submit_payment");
+    // 기한이 넉넉하면 그대로 결제된다
+    await payOrder(hsp, { ...pay, flowId: order.flowId, expiresAt: order.expiresAt });
+    expect((await waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 5, actor: "s", log: noLog })).status).toBe("payment-finalized");
   });
 });
 

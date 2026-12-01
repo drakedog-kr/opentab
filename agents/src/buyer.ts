@@ -7,7 +7,7 @@
  */
 import type { Address, Hex, LocalAccount } from "viem";
 import type { ApproveFn } from "./approve.js";
-import { ApprovalDenied, DEFAULT_MAX_FEE_RAW, payOrder, type HspClient } from "./hsp/index.js";
+import { ApprovalDenied, DEFAULT_MAX_FEE_RAW, OrderStale, payOrder, type HspClient } from "./hsp/index.js";
 import { get, post, serve, type Served } from "./http.js";
 import { ZERO_ADDRESS, sameAddr, termsFromWire, type Ledger, type TermsWire } from "./ledger.js";
 import type { LogFn } from "./log.js";
@@ -44,6 +44,8 @@ export interface SellerRef {
   url: string;
   info: SellerInfo;
 }
+
+const PAY_LABEL: Record<OrderKind, string> = { prepaid: "선불", repayment: "상환", guarantor_payment: "보증 대납" };
 
 /** 제출은 끝났고 확정을 기다리는 결제 */
 export interface PendingPayment {
@@ -173,31 +175,53 @@ export class BuyerAgent {
 
   /** 주문을 받고, 사람의 승인을 거쳐 서명하고 제출한다 */
   private async startPayment(seller: SellerRef, kind: OrderKind, extra: { productId?: string; iouId?: string }): Promise<PendingPayment> {
-    const label = kind === "prepaid" ? "선불" : kind === "repayment" ? "상환" : "보증 대납";
-    const order = await post<OrderResponse>(`${seller.url}/orders`, { kind, payer: this.address, ...extra });
-    const amount = BigInt(order.amountRaw);
-    if (amount > this.cfg.limits.maxPaymentRaw) {
-      throw new Error(`소유자 한도 초과: 결제 ${formatUsdc(amount)} USDC > ${formatUsdc(this.cfg.limits.maxPaymentRaw)} USDC`);
-    }
-    this.log(this.actor, "buyer.pay_start", `${seller.info.name} 판매자에게 ${label} ${formatUsdc(amount)} USDC 결제 시작 (flow_id ${order.flowId})`, {
-      kind,
-      seller: seller.info.name,
-      flow_id: order.flowId,
-      amount_raw: amount,
-      hsp: this.hsp.mode,
-    });
+    const label = PAY_LABEL[kind];
+    for (let attempt = 1; ; attempt++) {
+      const order = await post<OrderResponse>(`${seller.url}/orders`, { kind, payer: this.address, ...extra });
+      const amount = BigInt(order.amountRaw);
+      if (amount > this.cfg.limits.maxPaymentRaw) {
+        throw new Error(`소유자 한도 초과: 결제 ${formatUsdc(amount)} USDC > ${formatUsdc(this.cfg.limits.maxPaymentRaw)} USDC`);
+      }
+      this.log(this.actor, "buyer.pay_start", `${seller.info.name} 판매자에게 ${label} ${formatUsdc(amount)} USDC 결제 시작 (flow_id ${order.flowId})`, {
+        kind,
+        seller: seller.info.name,
+        flow_id: order.flowId,
+        amount_raw: amount,
+        hsp: this.hsp.mode,
+        // 실행이 중간에 끝났을 때 이 결제를 이어받는 데 쓴다 (scripts/lib/recover.ts)
+        payer: this.address,
+        product_id: extra.productId ?? null,
+        iou_id: extra.iouId ?? null,
+      });
 
-    await payOrder(this.hsp, {
-      flowId: order.flowId,
-      account: this.cfg.account,
-      expectedPayTo: seller.info.address,
-      amountRaw: amount,
-      maxFeeRaw: DEFAULT_MAX_FEE_RAW,
-      approve: this.approve,
-      log: this.log,
-      actor: this.actor,
-    });
-    return { seller, kind, label, flowId: order.flowId };
+      try {
+        await payOrder(this.hsp, {
+          flowId: order.flowId,
+          account: this.cfg.account,
+          expectedPayTo: seller.info.address,
+          amountRaw: amount,
+          maxFeeRaw: DEFAULT_MAX_FEE_RAW,
+          expiresAt: order.expiresAt,
+          approve: this.approve,
+          log: this.log,
+          actor: this.actor,
+        });
+      } catch (e) {
+        // 승인이 늦어 주문의 유효 기한이 얼마 남지 않았다. 제출한 것은 없으니 새 주문을 한 번 받는다.
+        if (!(e instanceof OrderStale) || attempt >= 2) throw e;
+        this.log(this.actor, "buyer.order_stale", `승인을 기다리는 사이 주문의 유효 기한(${e.expiresAt})이 가까워짐. 제출하지 않고 새 주문을 받습니다`, {
+          flow_id: order.flowId,
+          expires_at: e.expiresAt,
+        });
+        continue;
+      }
+      return { seller, kind, label, flowId: order.flowId };
+    }
+  }
+
+  /** 앞선 실행에서 제출까지 끝낸 결제의 확정을 이어서 기다린다. 다시 결제하지 않는다 */
+  resumePayment(seller: SellerRef, kind: OrderKind, flowId: string): Promise<SettleResult> {
+    return this.finishPayment({ seller, kind, label: PAY_LABEL[kind], flowId });
   }
 
   /** 확정은 판매자가 직접 확인한다. 확정되어 장부에 기록될 때까지 다시 묻는다. */

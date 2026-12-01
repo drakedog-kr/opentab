@@ -101,6 +101,8 @@ export interface MockHspOptions {
   feeRaw?: bigint;
   /** 확정될 시점부터 조회에 "gateway code 30001: payment invalid" 오류를 낸다 (실제 서버에서 본 현상) */
   invalidAfterSafe?: boolean;
+  /** payment-safe부터 조회에 "gateway code 10003: payment timeout" 오류를 낸다 (주문 유효 기한이 결제 도중에 지났을 때 실제 서버에서 본 현상) */
+  timeoutAfterIncluded?: boolean;
   now?: () => number;
 }
 
@@ -112,6 +114,7 @@ export class MockHspClient extends BaseHspClient {
   private stepMs: number;
   private feeRaw: bigint;
   private invalidAfterSafe: boolean;
+  private timeoutAfterIncluded: boolean;
   private now: () => number;
 
   constructor(opts: MockHspOptions = {}) {
@@ -119,6 +122,7 @@ export class MockHspClient extends BaseHspClient {
     this.stepMs = opts.stepMs ?? Number(process.env.MOCK_HSP_STEP_MS ?? 300);
     this.feeRaw = opts.feeRaw ?? 0n;
     this.invalidAfterSafe = opts.invalidAfterSafe ?? process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1";
+    this.timeoutAfterIncluded = opts.timeoutAfterIncluded ?? process.env.MOCK_HSP_TIMEOUT_AFTER_INCLUDED === "1";
     this.now = opts.now ?? Date.now;
   }
 
@@ -306,6 +310,10 @@ export class MockHspClient extends BaseHspClient {
         }
         if (this.invalidAfterSafe && this.status(f) === "payment-finalized") {
           throw new HspError("[mock] gateway code 30001: payment invalid", tool, 30001);
+        }
+        if (this.timeoutAfterIncluded && ["payment-safe", "payment-finalized"].includes(this.status(f) ?? "")) {
+          // 실제 서버는 이 오류를 코드 필드 없이 문장으로만 준다
+          throw new HspError("[mock] gateway code 10003: payment timeout", tool);
         }
         return {
           flow_id: f.flowId,

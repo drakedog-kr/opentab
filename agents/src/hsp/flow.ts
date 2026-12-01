@@ -51,10 +51,17 @@ export interface Order {
   protocol: string;
   /** create_order가 돌려준 결제 페이지 주소 (HSP 게이트웨이의 위치) */
   paymentUrl?: string;
+  /** 주문의 유효 기한 (cart_expiry). 지나면 HSP가 이 주문을 "payment timeout"으로 다룬다 */
+  expiresAt?: string;
 }
 
 const X402 = "https://www.x402.org/";
 const CART_TTL_MS = 2 * 60 * 60 * 1000;
+/**
+ * 제출 시점에 주문의 유효 기한이 이만큼은 남아 있어야 한다 (확정까지 20분쯤 걸린다).
+ * 기한이 지나면 결제가 체인에서 진행 중이어도 HSP의 주문 조회가 오류를 낸다.
+ */
+export const ORDER_MIN_REMAINING_MS = 30 * 60 * 1000;
 
 /** 6자리 정수를 USD 문자열로. 센트 단위면 "2.00", 그보다 잘면 필요한 자릿수까지 */
 export function usdString(raw: bigint): string {
@@ -91,12 +98,13 @@ export async function createOrder(
   const usd = usdString(p.amountRaw);
   const amount = { currency: "USD", value: usd };
   const paymentRequestId = `PAY-${id}`;
+  const cartExpiry = new Date(Date.now() + CART_TTL_MS).toISOString();
   // merchant_authorization은 넣지 않는다. 서버가 merchant_name을 덮어쓰고 서명한다.
   const cartMandate = {
     contents: {
       id: `ORDER-${id}`,
       user_cart_confirmation_required: true,
-      cart_expiry: new Date(Date.now() + CART_TTL_MS).toISOString(),
+      cart_expiry: cartExpiry,
       payment_request: {
         method_data: [
           {
@@ -140,6 +148,7 @@ export async function createOrder(
     tokenSymbol: token.symbol,
     protocol: token.payment_protocol,
     paymentUrl: typeof res.payment_url === "string" ? res.payment_url : undefined,
+    expiresAt: cartExpiry,
   };
   log(actor, "hsp.create_order", `[HSP ${hsp.mode}] 주문 생성 ${usd} USD, flow_id ${order.flowId}`, {
     hsp: hsp.mode,
@@ -200,6 +209,8 @@ export interface PayParams {
   amountRaw: bigint;
   /** 주문 금액 위에 붙는 수수료(가스 대납 등)를 어디까지 허용할지 */
   maxFeeRaw: bigint;
+  /** 주문의 유효 기한. 승인이 늦어져 기한이 얼마 남지 않았으면 서명·제출하지 않고 OrderStale을 낸다 */
+  expiresAt?: string;
   approve: ApproveFn;
   log: LogFn;
   actor: string;
@@ -214,6 +225,10 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
   const config = await hsp.getChainConfig(buildArgs("get_chain_config", hsp.inputSchema("get_chain_config"), {}));
   const { token, network } = selectPayToken(config);
   const protocol = token.payment_protocol;
+  // 사람의 승인을 기다리는 동안 시간이 흐른다. 승인 뒤에 주문의 남은 시간을 다시 본다.
+  const checkFresh = () => {
+    if (p.expiresAt !== undefined && Date.now() > Date.parse(p.expiresAt) - ORDER_MIN_REMAINING_MS) throw new OrderStale(p.flowId, p.expiresAt);
+  };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -252,6 +267,7 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
         "HSP 실행": hsp.mode === "live" ? "실제(live)" : "모의(mock)",
       };
       if (!(await p.approve("결제 서명", details))) throw new ApprovalDenied("서명");
+      checkFresh();
 
       // 받은 eip712 데이터를 고치지 않고 그대로 서명한다.
       const signature = await p.account.signTypedData(eip712);
@@ -263,6 +279,7 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
       log(actor, "hsp.finalize_payment", `${tag} 결제 위임장 수신`, { hsp: hsp.mode, flow_id: p.flowId, response_keys: Object.keys(fin) });
 
       if (!(await p.approve("결제 제출", details))) throw new ApprovalDenied("제출");
+      checkFresh();
 
       let submitted: Json | null = null;
       try {
@@ -291,6 +308,17 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
     }
   }
   throw new Error("도달하지 않음");
+}
+
+/** 승인이 늦어져 주문의 유효 기한이 얼마 남지 않았다. 아무것도 제출하지 않았다. 새 주문을 받아야 한다 */
+export class OrderStale extends Error {
+  constructor(
+    readonly flowId: string,
+    readonly expiresAt: string,
+  ) {
+    super(`주문의 유효 기한(${expiresAt})이 ${ORDER_MIN_REMAINING_MS / 60_000}분도 남지 않았습니다 (flow_id ${flowId}). 제출하지 않았습니다. 새 주문이 필요합니다.`);
+    this.name = "OrderStale";
+  }
 }
 
 export class ApprovalDenied extends Error {
@@ -383,9 +411,16 @@ export function paymentTxOf(response: Json | undefined): string | undefined {
     | undefined;
 }
 
-const isPaymentInvalid = (e: unknown): e is HspError => e instanceof HspError && (e.code === 30001 || /payment invalid/i.test(e.message));
+/**
+ * query_payment가 주문을 찾는 단계에서 내는 오류. 결제 자체의 상태와는 별개다 (실제 서버에서 본 두 가지):
+ *  - "gateway code 30001: payment invalid": 결제가 확정된 뒤
+ *  - "gateway code 10003: payment timeout": 주문의 유효 기한(cart_expiry)이 지난 뒤.
+ *    기한 직전에 제출된 결제는 체인에서 그대로 진행되고, 게이트웨이의 결제 기록도 계속 갱신된다
+ */
+const isOrderLookupError = (e: unknown): e is HspError =>
+  e instanceof HspError && (e.code === 30001 || /payment (invalid|timeout)/i.test(e.message));
 const ON_CHAIN_STATUSES = ["payment-included", "payment-safe"];
-const FAILED_STATUS = /fail|reject|cancel|expire/i;
+const FAILED_STATUS = /fail|reject|cancel|expire|timeout/i;
 
 /** 확정 대기 중에 본 것. 여러 번 나눠 기다릴 때 이어받는다 */
 export interface WaitState {
@@ -420,7 +455,7 @@ export function gatewayPaymentFetcher(paymentUrl: string): GatewayPaymentFetcher
 }
 
 /**
- * 대체 경로. HSP의 query_payment가 payment-included/safe를 알려 준 뒤 조회 오류(30001)를 낼 때만 쓴다.
+ * 대체 경로. HSP의 query_payment가 주문 조회 오류(30001 payment invalid, payment timeout)를 낼 때만 쓴다.
  * 준 항목은 모두 통과해야 확정으로 본다.
  */
 export interface FinalityFallback {
@@ -464,7 +499,7 @@ export async function waitFinalized(
     } catch (e) {
       // 결과가 확정적으로 나쁜 경우는 바로 올린다
       if (e instanceof PaymentFailed || e instanceof HspQueryUnavailable || e instanceof SettlementMismatch) throw e;
-      if (e instanceof HspError && isPaymentInvalid(e)) throw e; // 대체 경로가 없을 때의 30001
+      if (isOrderLookupError(e)) throw e; // 대체 경로로 확인할 수 없는 주문 조회 오류 (30001, payment timeout)
       // 그 밖의 오류(네트워크, 일시적 서버 오류)는 잠깐의 문제일 수 있다. 계속 조회하되 연속으로 쌓이면 멈춘다.
       st.consecutiveErrors = (st.consecutiveErrors ?? 0) + 1;
       if (st.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) throw e;
@@ -495,8 +530,8 @@ export async function waitFinalized(
         }),
       );
     } catch (e) {
-      // "payment invalid"(30001) 조회 오류만 따로 다룬다. 그 밖의 오류는 그대로 올린다.
-      if (!isPaymentInvalid(e)) throw e;
+      // 주문 조회 오류(30001 payment invalid, payment timeout)만 따로 다룬다. 그 밖의 오류는 그대로 올린다.
+      if (!isOrderLookupError(e)) throw e;
       const knownTx = paymentTxOf(st.lastGood);
       const sawOnChain = ON_CHAIN_STATUSES.includes(st.last);
       // 대체 경로가 없으면: 블록 포함 뒤의 오류는 알기 쉽게 설명하고 멈춘다
