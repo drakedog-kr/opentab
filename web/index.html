@@ -194,8 +194,11 @@ async function tick() {
     $("err").style.display = "block";
   }
 }
-tick();
-setInterval(tick, 2000);
+// 응답을 받은 뒤에 다음 요청을 예약한다 (느린 RPC에서 요청이 겹치지 않게)
+(async function loop() {
+  await tick();
+  setTimeout(loop, 2000);
+})();
 </script>
 </body>
 </html>

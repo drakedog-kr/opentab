@@ -20,7 +20,7 @@ import { STATE_FILE, loadWallets } from "../agents/src/wallets.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.WEB_PORT ?? 4300);
-const EXPLORERS: Record<number, string> = { 133: "https://testnet-explorer.hsk.xyz", 177: "https://hsk.blockscout.com" };
+const EXPLORERS: Record<number, string> = { 133: "https://testnet-explorer.hskchain.net", 177: "https://hsk.blockscout.com" };
 
 let cached: { key: string; ledger: Ledger } | undefined;
 
@@ -93,6 +93,47 @@ function eligibility(policy: SellerPolicy, stats: Stats, score: number) {
   };
 }
 
+/**
+ * 이벤트를 배포 블록부터 조금씩 읽어 쌓아 둔다.
+ * 공개 RPC는 넓은 범위를 한 번에 물으면 결과를 빠뜨리므로 2000블록씩 나눠 읽는다.
+ */
+const CHUNK = 2000n;
+const MAX_CHUNKS_PER_POLL = 25n;
+let scan: { key: string; next: bigint; logs: any[] } | undefined;
+/** 블록 시각은 바뀌지 않으므로 계속 들고 있는다 */
+const blockTs = new Map<string, bigint>();
+
+function deployBlock(ledger: Ledger): bigint | undefined {
+  if (process.env.LEDGER_FROM_BLOCK) return BigInt(process.env.LEDGER_FROM_BLOCK);
+  // forge가 남긴 배포 기록에서 이 장부의 배포 블록을 찾는다
+  const file = path.join("contracts", "broadcast", "Deploy.s.sol", String(ledger.chainId), "run-latest.json");
+  if (!existsSync(file)) return undefined;
+  try {
+    const run = JSON.parse(readFileSync(file, "utf8"));
+    const r = (run.receipts ?? []).find((x: any) => x.contractAddress && sameAddr(x.contractAddress, ledger.address));
+    return r ? BigInt(r.blockNumber) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function scanEvents(ledger: Ledger): Promise<any[]> {
+  const latest = await ledger.pub.getBlockNumber();
+  const key = `${ledger.chainId}|${ledger.address}`;
+  if (scan?.key !== key) {
+    const fallback = ledger.isAnvil ? 0n : latest > 9000n ? latest - 9000n : 0n;
+    scan = { key, next: deployBlock(ledger) ?? fallback, logs: [] };
+  }
+  for (let i = 0n; i < MAX_CHUNKS_PER_POLL && scan.next <= latest; i++) {
+    const to = scan.next + CHUNK - 1n < latest ? scan.next + CHUNK - 1n : latest;
+    const part = await ledger.pub.getContractEvents({ address: ledger.address, abi: ledgerAbi, fromBlock: scan.next, toBlock: to });
+    scan.logs.push(...part);
+    scan.next = to + 1n;
+  }
+  if (scan.logs.length > 500) scan.logs = scan.logs.slice(-500);
+  return scan.logs;
+}
+
 async function buildState() {
   const ledger = await resolveLedger();
   const w = loadWallets(ledger.isAnvil, ["DEPLOYER_KEY", "FAKE_SELLER_KEY"]);
@@ -128,18 +169,15 @@ async function buildState() {
 
   // 이벤트
   const refs = paymentRefs();
-  const latest = await ledger.pub.getBlockNumber();
-  const span = BigInt(process.env.LEDGER_EVENT_BLOCKS ?? (ledger.isAnvil ? 1_000_000 : 9_000));
-  const fromBlock = latest > span ? latest - span : 0n;
   let events: unknown[] = [];
   let eventsNote = "";
   try {
-    const logs = await ledger.pub.getContractEvents({ address: ledger.address, abi: ledgerAbi, fromBlock, toBlock: "latest" });
+    const logs = await scanEvents(ledger);
     const recent = logs.slice(-40).reverse();
-    const blockTs = new Map<bigint, bigint>();
-    for (const l of recent) {
-      if (!blockTs.has(l.blockNumber)) blockTs.set(l.blockNumber, (await ledger.pub.getBlock({ blockNumber: l.blockNumber })).timestamp);
-    }
+    const missing = [...new Set(recent.map((l) => l.blockNumber as bigint))].filter((b) => !blockTs.has(`${ledger.chainId}:${b}`));
+    await Promise.all(
+      missing.map(async (b) => blockTs.set(`${ledger.chainId}:${b}`, (await ledger.pub.getBlock({ blockNumber: b })).timestamp)),
+    );
     events = recent.map((l) => {
       const a = l.args as Record<string, any>;
       const refRaw = a.paymentRef ? refs.get(String(a.paymentRef).toLowerCase()) : undefined;
@@ -181,7 +219,7 @@ async function buildState() {
         kind,
         text,
         tx: l.transactionHash,
-        ts: blockTs.get(l.blockNumber),
+        ts: blockTs.get(`${ledger.chainId}:${l.blockNumber}`),
         hasPayment: a.paymentRef !== undefined,
         hsp: a.paymentRef !== undefined ? tagOf(refRaw) : null,
         refRaw: refRaw ?? null,
@@ -216,11 +254,28 @@ async function buildState() {
   };
 }
 
+/** 화면이 2초마다 묻는다. 느린 RPC에서 요청이 쌓이지 않게 한 번에 하나만 만들고 잠깐 재사용한다 */
+let building: Promise<string> | undefined;
+let lastState: { at: number; body: string } | undefined;
+function stateJson(): Promise<string> {
+  if (lastState && Date.now() - lastState.at < 1500) return Promise.resolve(lastState.body);
+  building ??= buildState()
+    .then((st) => {
+      const body = JSON.stringify(st, jsonSafe);
+      lastState = { at: Date.now(), body };
+      return body;
+    })
+    .finally(() => {
+      building = undefined;
+    });
+  return building;
+}
+
 const server = createServer(async (req, res) => {
   const url = (req.url ?? "/").split("?")[0];
   try {
     if (url === "/api/state") {
-      const body = JSON.stringify(await buildState(), jsonSafe);
+      const body = await stateJson();
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       return res.end(body);
     }

@@ -20,15 +20,16 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 컨트랙트와 테스트 (`forge test`, 30개) | 통과 |
 | 심사 규칙, HSP mock, 전 구간 시나리오 (`npm test`, 33개) | 통과 |
 | 사전 준비 + 장면 1~5, anvil + **모의 HSP** | 실행 확인. 모든 점수와 판정이 기대값과 일치 |
+| 사전 준비 + 장면 1~5, **HSK 테스트넷** + **모의 HSP** | 실행 확인 (221초, 기한과 유예는 실제로 기다림). 모든 점수와 판정이 기대값과 일치 |
 | 실제 HSP 연결 (`npm run hsp:check`) | **미확인.** 실행 환경의 IP가 HSP 허용 목록에 아직 없어 403으로 차단됨 |
-| HSK 테스트넷 배포 | **미배포** |
+| HSK 테스트넷 배포 | 리허설용 배포 완료 (기록은 모의 HSP 결제). 실제 HSP 실행용은 새로 배포할 예정 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
 ## 무엇이 실제 실행이고 무엇이 모의 실행인가
 
 | 구성 요소 | 지금까지의 실행 |
 | --- | --- |
-| 장부 컨트랙트 (기록, 점수, 서명 검증) | 실제 컨트랙트 코드. 지금까지는 로컬 anvil 체인에서만 실행 |
+| 장부 컨트랙트 (기록, 점수, 서명 검증) | 실제 컨트랙트 코드. 로컬 anvil 체인과 HSK 테스트넷에서 실행 |
 | 판매자 심사 (승인, 한도, 기한) | 실제 코드 (`agents/src/policy.ts`). LLM은 관여하지 않음 |
 | 외상 약정 서명 (EIP-712) | 실제 서명, 컨트랙트가 검증 |
 | HSP 결제 | **모의 실행.** `agents/src/hsp/mock.ts`가 HSP 도구 8개를 흉내 낸다. 실제 결제와 토큰 이동은 없다 |
@@ -139,8 +140,12 @@ npm run hsp:check
 
 | 네트워크 | 주소 | 탐색기 |
 | --- | --- | --- |
-| HSK 테스트넷 (체인 ID 133) | 미배포 | https://testnet-explorer.hsk.xyz |
+| HSK 테스트넷 (체인 ID 133), 리허설용 | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e |
 | HSK 메인넷 (체인 ID 177) | 미배포 | https://hsk.blockscout.com |
+
+리허설용 장부는 하루를 60초로 배포했다 (배포 거래 `0x7ac8dd58cedc649f71559360cd3b7b5e5a53280295fe268a43b7f142ee53edcc`, 블록 36464778).
+여기에 올라간 결제 기록 6건은 **모의 HSP 결제**다 (`paymentRef` 원문이 `hsp:mock:…`). 가짜 판매자의 기록 5건은 장면 2에서 일부러 올린 것이다.
+실제 HSP 결제는 이 장부에 섞지 않고, 새로 배포한 장부에 기록한다.
 
 ## HSP 결제 기록
 
