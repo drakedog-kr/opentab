@@ -117,13 +117,19 @@ npx tsx scripts/scene1.ts
 cd contracts && source ../.env && DAY_LENGTH_SECONDS=60 forge script script/Deploy.s.sol --rpc-url hsk_testnet --private-key $DEPLOYER_KEY --broadcast
 ```
 
-5. HSP 연결을 확인한다. 도구 8개와 입력 스키마를 출력한다. 차단되면(403) 재시도하지 않고 알린다.
+5. 준비 상태를 점검한다. 지갑별 가스와 테스트 USDC 잔액, 장부 주소, HSP 서버 상태를 읽기만 해서 보여 준다.
+
+```bash
+npm run preflight
+```
+
+6. HSP 연결을 확인한다. 도구 8개와 입력 스키마를 출력한다. 차단되면(403) 재시도하지 않고 알린다.
 
 ```bash
 npm run hsp:check
 ```
 
-6. `.env`에서 `HSP_MODE=live`, `TEAM_NAME`, `LEDGER_RPC_URL=https://testnet.hsk.xyz`를 채우고 데모를 돌린다. live에서는 자동 승인이 막혀 있어 매 결제마다 사람이 승인한다.
+7. `.env`에서 `HSP_MODE=live`, `TEAM_NAME`, `LEDGER_RPC_URL=https://testnet.hsk.xyz`를 채우고 데모를 돌린다. live에서는 자동 승인이 막혀 있어 매 결제마다 사람이 승인한다.
 
 `DAY_LENGTH_SECONDS`(하루의 길이)는 HSP 결제 확정에 걸리는 시간을 먼저 재고 정한다. 장면 4의 상환은 3일 안에, 장면 5의 대납은 3일 안에 확정돼야 한다.
 

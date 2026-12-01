@@ -13,7 +13,8 @@
     "hsp:check": "tsx scripts/hsp-check.ts",
     "demo": "tsx scripts/demo.ts",
     "web": "tsx web/server.ts",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "preflight": "tsx scripts/preflight.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
