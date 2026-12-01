@@ -7,7 +7,7 @@
  * 인자는 buildArgs()가 조회한 스키마에 맞춰 만든다. 응답은 고치지 않고 다음 단계에 넘긴다.
  */
 import { randomBytes } from "node:crypto";
-import { keccak256, toHex, type Hex, type LocalAccount } from "viem";
+import { keccak256, parseUnits, toHex, type Hex, type LocalAccount } from "viem";
 import type { ApproveFn } from "../approve.js";
 import type { LogFn } from "../log.js";
 import { formatUsdc } from "../policy.js";
@@ -223,7 +223,7 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
       const totalRaw = BigInt(String(pick("prepare_payment", prep, "token_total_raw")));
       const eip712 = pick<any>("prepare_payment", prep, "eip712");
       const feeRaw = totalRaw - p.amountRaw;
-      log(actor, "hsp.prepare_payment", `${tag} 결제 준비: 총 ${formatUsdc(totalRaw)} ${token.symbol} (주문 ${formatUsdc(p.amountRaw)} + 수수료 ${formatUsdc(feeRaw)})`, {
+      log(actor, "hsp.prepare_payment", `${tag} 결제 준비: 총 ${formatUsdc(totalRaw)} ${token.symbol} (주문 ${formatUsdc(p.amountRaw)} USD, 환율·수수료 차이 ${formatUsdc(feeRaw)})`, {
         hsp: hsp.mode,
         flow_id: p.flowId,
         token_total_raw: totalRaw,
@@ -232,16 +232,17 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
         response_keys: Object.keys(prep),
       });
 
-      if (feeRaw < 0n) throw new Error(`HSP가 준 금액(${totalRaw})이 주문 금액(${p.amountRaw})보다 작습니다. 서명하지 않습니다.`);
+      // 주문은 USD 금액이고 토큰 수량은 HSP의 환율로 정해진다. 환율에 따라 주문 금액보다 조금 적을 수도 있다.
+      // 구매자에게 위험한 것은 더 많이 내는 쪽이므로 위쪽만 막는다.
       if (feeRaw > p.maxFeeRaw) {
-        throw new Error(`수수료 ${formatUsdc(feeRaw)}가 허용 한도 ${formatUsdc(p.maxFeeRaw)}를 넘습니다. 서명하지 않습니다.`);
+        throw new Error(`주문 금액보다 ${formatUsdc(feeRaw)} 더 내야 합니다 (수수료). 허용 한도 ${formatUsdc(p.maxFeeRaw)}를 넘습니다. 서명하지 않습니다.`);
       }
       checkTypedData(eip712, { protocol, payer: p.account.address, payTo: p.expectedPayTo, token, totalRaw });
 
       const details = {
         "수취 주소": p.expectedPayTo,
         "지불 주소": p.account.address,
-        token_total_raw: `${totalRaw} (${formatUsdc(totalRaw)} ${token.symbol}` + (feeRaw > 0n ? `, 수수료 ${formatUsdc(feeRaw)} 포함)` : ")"),
+        token_total_raw: `${totalRaw} (${formatUsdc(totalRaw)} ${token.symbol}, 주문 ${formatUsdc(p.amountRaw)} USD)`,
         "토큰": `${token.symbol} ${token.address} (${network.display_name ?? network.name}, ${protocol})`,
         flow_id: p.flowId,
         "HSP 실행": hsp.mode === "live" ? "실제(live)" : "모의(mock)",
@@ -360,4 +361,48 @@ export async function waitFinalized(
     if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, status);
     await new Promise((r) => setTimeout(r, interval));
   }
+}
+
+/** 판매자가 허용하는 환율 차이: 받은 토큰 수량이 주문 USD 금액보다 이 비율까지 적어도 된다 (2%) */
+export const SELLER_SHORTFALL_BPS = 200n;
+
+/**
+ * 판매 측: 확정된 결제가 이 주문의 것인지 query_payment 응답으로 확인한다.
+ * 응답에 있는 값만 검사한다. 다르면 장부에 기록하지 않도록 오류를 낸다.
+ */
+export function verifySettlement(
+  response: Json,
+  want: { order: Order; payer: string },
+): { paidRaw?: bigint; payer?: string; txHash?: string } {
+  const { order } = want;
+  const pay = ((response.payment as Json | undefined) ?? {}) as Json;
+  const fail = (why: string) => {
+    throw new Error(`결제 확인 실패 (flow_id ${order.flowId}): ${why}. 장부에 기록하지 않습니다.`);
+  };
+  if (response.attribution_verified === false) fail("HSP가 상점 이름을 확인하지 못함 (attribution_verified: false)");
+
+  const paidTo = pay.to_pay_address ?? response.pay_to;
+  if (typeof paidTo === "string" && !sameAddr(paidTo, order.payTo)) fail(`수취 주소 ${paidTo}`);
+  const payer = pay.payer_address ?? response.payer;
+  if (typeof payer === "string" && !sameAddr(payer, want.payer)) fail(`지불 주소 ${payer} (기대 ${want.payer})`);
+  const tokenAddr = pay.token_address;
+  if (typeof tokenAddr === "string" && !sameAddr(tokenAddr, order.token)) fail(`토큰 ${tokenAddr}`);
+  const reqId = pay.payment_request_id ?? response.payment_request_id;
+  if (typeof reqId === "string" && reqId !== order.paymentRequestId) fail(`payment_request_id ${reqId}`);
+
+  const usd = pay.usd_amount;
+  if (typeof usd === "string" && parseUnits(usd, 6) !== order.amountRaw) fail(`USD 금액 ${usd} (주문 ${formatUsdc(order.amountRaw)})`);
+
+  let paidRaw: bigint | undefined;
+  if (response.token_total_raw !== undefined && response.token_total_raw !== null) paidRaw = BigInt(String(response.token_total_raw));
+  else if (typeof pay.pay_amount === "string") paidRaw = parseUnits(pay.pay_amount, 6);
+  if (paidRaw !== undefined) {
+    const floor = order.amountRaw - (order.amountRaw * SELLER_SHORTFALL_BPS) / 10_000n;
+    if (paidRaw < floor) fail(`받은 수량 ${formatUsdc(paidRaw)}가 주문 ${formatUsdc(order.amountRaw)}보다 2% 넘게 적음`);
+  }
+
+  const tx = [pay.tx_hash, pay.transaction_hash, pay.tx_signature, response.tx_hash].find((v) => typeof v === "string" && v.length > 0) as
+    | string
+    | undefined;
+  return { paidRaw, payer: typeof payer === "string" ? payer : undefined, txHash: tx };
 }

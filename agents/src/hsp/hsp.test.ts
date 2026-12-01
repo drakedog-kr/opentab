@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { HSP_ERR_QUOTE_EXPIRED, HSP_TOOLS, HspError, buildArgs, selectPayToken } from "./client.js";
-import { PaymentFailed, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, waitFinalized } from "./flow.js";
+import { PaymentFailed, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
 import { MockHspClient, parseUsd } from "./mock.js";
 
 const noLog = () => {};
@@ -239,6 +239,70 @@ describe("실제 HSP 스키마에 맞춘 호출", () => {
     expect(usdString(5_500_000n)).toBe("5.50");
     expect(usdString(10_000n)).toBe("0.01");
     expect(usdString(1_234_567n)).toBe("1.234567");
+  });
+});
+
+describe("판매 측 결제 확인 (실제 query_payment 응답 모양)", () => {
+  const order = {
+    flowId: "20d84d4b-bfd1-459e-8852-ac69d09e3a35",
+    paymentRequestId: "PAY-mx4i975e-e2fef443",
+    amountRaw: 1_000_000n,
+    payTo: "0x4cBd19f9D7bF3eB5Fa8501C9CaEa7C121b84Acdb",
+    merchantName: "OpenTab",
+    mode: "live" as const,
+    network: "sepolia",
+    chainId: 11155111,
+    token: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+    tokenSymbol: "USDC",
+    protocol: "eip3009",
+  };
+  const payer = "0xb6c2dc210814F0e5c0dff27bbd567b1ec9003c91";
+  // 2026-12-01 실제 서버 응답에서 값만 옮긴 것
+  const response = () => ({
+    attribution_verified: true,
+    expected_merchant_name: "OpenTab",
+    flow_id: order.flowId,
+    merchant_name: "OpenTab",
+    payment: {
+      amount: "1.000101",
+      chain: "eip155:11155111",
+      extra_protocol: "eip3009",
+      network: "sepolia",
+      pay_amount: "1.000101",
+      payer_address: payer,
+      payment_request_id: order.paymentRequestId,
+      status: "payment-finalized",
+      to_pay_address: order.payTo,
+      token: "USDC",
+      token_address: "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238",
+      usd_amount: "1",
+    },
+    payment_request_id: order.paymentRequestId,
+    status: "payment-finalized",
+  });
+
+  it("주문과 같으면 통과하고 받은 수량을 돌려준다", () => {
+    expect(verifySettlement(response(), { order, payer })).toMatchObject({ paidRaw: 1_000_101n, payer });
+  });
+
+  it("환율 때문에 주문 금액보다 조금 적게 받아도 통과한다", () => {
+    const r = response();
+    r.payment.pay_amount = "0.9995";
+    expect(verifySettlement(r, { order, payer }).paidRaw).toBe(999_500n);
+  });
+
+  it.each([
+    ["상점 이름 미확인", (r: any) => (r.attribution_verified = false), /상점 이름/],
+    ["다른 수취 주소", (r: any) => (r.payment.to_pay_address = payer), /수취 주소/],
+    ["다른 지불 주소", (r: any) => (r.payment.payer_address = order.payTo), /지불 주소/],
+    ["다른 토큰", (r: any) => (r.payment.token_address = payer), /토큰/],
+    ["다른 주문", (r: any) => (r.payment.payment_request_id = "PAY-other"), /payment_request_id/],
+    ["다른 USD 금액", (r: any) => (r.payment.usd_amount = "0.5"), /USD 금액/],
+    ["너무 적은 수량", (r: any) => (r.payment.pay_amount = "0.9"), /2% 넘게 적음/],
+  ])("%s이면 기록하지 않는다", (_name, mutate, pattern) => {
+    const r = response();
+    mutate(r);
+    expect(() => verifySettlement(r, { order, payer })).toThrow(pattern);
   });
 });
 

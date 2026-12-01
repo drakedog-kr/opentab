@@ -9,7 +9,7 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Address, Hex, LocalAccount } from "viem";
-import { PaymentFailed, WaitTimeout, createOrder, waitFinalized, type HspClient, type Order } from "./hsp/index.js";
+import { PaymentFailed, WaitTimeout, createOrder, verifySettlement, waitFinalized, type HspClient, type Order } from "./hsp/index.js";
 import { post, serve, type Served } from "./http.js";
 import { IOU_STATUS_KO, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
 import { explain, type Explanation } from "./llm.js";
@@ -351,24 +351,23 @@ export class SellerAgent {
       throw e;
     }
 
-    // HSP가 이 결제를 우리 상점 이름의 것으로 확인했는지 본다
-    if (fin.response.attribution_verified === false) {
-      throw new Error(`HSP가 상점 이름을 확인하지 못했습니다 (attribution_verified: false). flow_id ${order.flowId}`);
-    }
-    // 응답에 금액과 수취 주소가 있으면 주문과 같은지 확인한다
-    const paid = fin.response.token_total_raw;
-    if (paid !== undefined && paid !== null && BigInt(String(paid)) < order.amountRaw) {
-      throw new Error(`결제 금액 부족: 주문 ${order.amountRaw}, 결제 ${String(paid)}`);
-    }
-    const payTo = fin.response.pay_to;
-    if (typeof payTo === "string" && !sameAddr(payTo, this.address)) {
-      throw new Error(`수취 주소 불일치: ${payTo}`);
-    }
+    // 확정된 결제가 이 주문의 것인지 응답으로 확인한다 (상점 이름, 수취·지불 주소, 토큰, 금액)
+    const settled = verifySettlement(fin.response, { order, payer: rec.payer });
 
     const tag = `[HSP ${this.hsp.mode}]`;
     let txHash: Hex;
     let delivery: Delivery | undefined;
-    const base = { hsp: this.hsp.mode, flow_id: order.flowId, payment_ref: fin.ref.hash, payment_ref_raw: fin.ref.raw, amount_raw: order.amountRaw };
+    const base = {
+      hsp: this.hsp.mode,
+      flow_id: order.flowId,
+      payment_request_id: order.paymentRequestId,
+      payment_ref: fin.ref.hash,
+      payment_ref_raw: fin.ref.raw,
+      amount_raw: order.amountRaw,
+      token_paid_raw: settled.paidRaw ?? null,
+      payment_tx: settled.txHash ?? null,
+      network: order.network,
+    };
 
     if (rec.kind === "prepaid") {
       const product = this.product(rec.productId!);
