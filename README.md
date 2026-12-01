@@ -23,7 +23,8 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 사전 준비 + 장면 1~5, **HSK 테스트넷** + **모의 HSP** | 실행 확인 (221초, 기한과 유예는 실제로 기다림). 모든 점수와 판정이 기대값과 일치 |
 | 실제 HSP 연결 (`npm run hsp:check`) | 접속 확인. 도구 8개와 입력 스키마, `get_chain_config`를 조회함 (2026-12-01) |
 | 실제 HSP 주문 생성과 결제 준비 (`npm run hsp:probe`) | 실제 서버로 확인 (2026-12-01). 서명할 데이터의 수취·지불 주소, 금액, 토큰, 체인 검증 통과 |
-| 실제 HSP 결제 (서명, 제출, 확정) | **아직 한 건도 없음** |
+| 실제 HSP 결제 (서명, 제출) | 점검용 1건 성공 (2026-12-01). Sepolia에서 거래 확정 확인 |
+| HSP에서 `payment-finalized` 확인 | **미확인.** 체인에서 확정된 시점부터 HSP 조회가 `gateway code 30001: payment invalid`를 돌려줌. 원인 확인 중 |
 | HSK 테스트넷 배포 | 리허설용 배포 완료 (기록은 모의 HSP 결제). 실제 HSP 실행용은 새로 배포할 예정 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
@@ -47,7 +48,7 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 
 실제 HSP 서버에는 접속해서 도구 8개의 입력 스키마와 `get_chain_config`를 조회했다. 호출 인자는 그 스키마에 맞췄다 (주문은 CartMandate, 결제 토큰과 결제 방식은 `get_chain_config` 응답에서 고른다). 스키마 요약은 `agents/src/hsp/live-schema.snapshot.json`에 있고, 모의 구현이 같은 인자 이름을 쓰는지 테스트가 비교한다.
 
-`create_order`, `get_order`, `prepare_payment`, `query_payment`는 실제 서버에서 호출해 응답을 확인했다 (서명 없이, 돈이 움직이지 않는 범위). 다만 **서명, 제출, 확정까지 간 실제 결제는 아직 없다.** `finalize_payment`와 `submit_payment`의 응답은 확인하지 못했다. 응답에 필요한 필드가 없으면 응답 전체를 보여주며 멈춘다(값을 지어내지 않는다).
+결제에 쓰는 도구 7개(`get_chain_config`, `create_order`, `get_order`, `prepare_payment`, `finalize_payment`, `submit_payment`, `query_payment`)는 실제 서버에서 호출해 응답을 확인했다. `estimate_fee`는 쓰지 않는다 (`prepare_payment`가 안에서 부른다). 응답에 필요한 필드가 없으면 응답 전체를 보여주며 멈춘다(값을 지어내지 않는다).
 
 결제 토큰은 Ethereum Sepolia의 USDC(`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`)이고 결제 방식은 `eip3009`다. 구매자는 서명만 하면 되고 토큰 승인과 가스가 필요 없다.
 
@@ -165,7 +166,24 @@ npm run hsp:probe -- --pay
 
 ## HSP 결제 기록
 
-실제 HSP 결제는 아직 한 건도 없다. IP 허용 후 live로 다시 실행해서 아래 표를 채운다.
+### 점검용 결제 (장부에 기록하지 않음)
+
+`npm run hsp:probe -- --pay`로 실제 결제 한 건을 따라가 봤다. 구매자 A가 보수형 판매자에게 1 USD를 냈다.
+
+| 항목 | 값 |
+| --- | --- |
+| flow_id | `20d84d4b-bfd1-459e-8852-ac69d09e3a35` |
+| payment_request_id | `PAY-mx4i975e-e2fef443` |
+| 실행 네트워크 | Ethereum Sepolia (USDC, eip3009) |
+| 거래 해시 | `0x978b2eb2743e87a3b74aa34765682649108a0935e4e23d3020ac8439ffd5fcd4` |
+| 낸 금액 | 1.000101 USDC (1 USD, HSP 환율 0.9999) |
+| HSP 상태 | 제출 직후 `payment-submitted`, 27초 뒤 `payment-included`, 약 3분 9초 뒤 `payment-safe` |
+
+Sepolia에서 이 거래가 성공했고 확정(finalized)된 것을 직접 확인했다. 그런데 HSP에서는 `payment-finalized`를 보지 못했다. 체인에서 확정된 시점(제출 후 약 18분)부터 이 주문에 대한 `query_payment`와 `get_order`가 `gateway code 30001: payment invalid` 오류를 돌려준다. 결제하지 않은 다른 주문은 정상 조회된다. 원인은 아직 모른다.
+
+### 데모 시나리오의 결제
+
+데모 시나리오의 실제 HSP 결제는 아직 없다. 아래 표는 live로 실행한 뒤 채운다.
 
 | 장면 | 내용 | flow_id | 거래 해시 | 실행 네트워크 |
 | --- | --- | --- | --- | --- |
