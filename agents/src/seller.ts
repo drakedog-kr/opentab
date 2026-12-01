@@ -351,6 +351,10 @@ export class SellerAgent {
       throw e;
     }
 
+    // HSP가 이 결제를 우리 상점 이름의 것으로 확인했는지 본다
+    if (fin.response.attribution_verified === false) {
+      throw new Error(`HSP가 상점 이름을 확인하지 못했습니다 (attribution_verified: false). flow_id ${order.flowId}`);
+    }
     // 응답에 금액과 수취 주소가 있으면 주문과 같은지 확인한다
     const paid = fin.response.token_total_raw;
     if (paid !== undefined && paid !== null && BigInt(String(paid)) < order.amountRaw) {

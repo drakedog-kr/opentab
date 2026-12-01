@@ -22,7 +22,8 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 사전 준비 + 장면 1~5, anvil + **모의 HSP** | 실행 확인. 모든 점수와 판정이 기대값과 일치 |
 | 사전 준비 + 장면 1~5, **HSK 테스트넷** + **모의 HSP** | 실행 확인 (221초, 기한과 유예는 실제로 기다림). 모든 점수와 판정이 기대값과 일치 |
 | 실제 HSP 연결 (`npm run hsp:check`) | 접속 확인. 도구 8개와 입력 스키마, `get_chain_config`를 조회함 (2026-12-01) |
-| 실제 HSP 결제 | **아직 한 건도 없음.** 주문 생성부터의 응답 형식은 실제 서버로 확인하지 못함 |
+| 실제 HSP 주문 생성과 결제 준비 (`npm run hsp:probe`) | 실제 서버로 확인 (2026-12-01). 서명할 데이터의 수취·지불 주소, 금액, 토큰, 체인 검증 통과 |
+| 실제 HSP 결제 (서명, 제출, 확정) | **아직 한 건도 없음** |
 | HSK 테스트넷 배포 | 리허설용 배포 완료 (기록은 모의 HSP 결제). 실제 HSP 실행용은 새로 배포할 예정 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
@@ -46,7 +47,7 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 
 실제 HSP 서버에는 접속해서 도구 8개의 입력 스키마와 `get_chain_config`를 조회했다. 호출 인자는 그 스키마에 맞췄다 (주문은 CartMandate, 결제 토큰과 결제 방식은 `get_chain_config` 응답에서 고른다). 스키마 요약은 `agents/src/hsp/live-schema.snapshot.json`에 있고, 모의 구현이 같은 인자 이름을 쓰는지 테스트가 비교한다.
 
-다만 **실제 주문 생성과 결제는 아직 하지 않았다.** `create_order`, `prepare_payment`, `query_payment`의 응답 형식은 도구 설명과 브리프를 근거로 한 것이고 실제 응답으로 확인하지 못했다. 응답에 필요한 필드가 없으면 응답 전체를 보여주며 멈춘다(값을 지어내지 않는다).
+`create_order`, `get_order`, `prepare_payment`, `query_payment`는 실제 서버에서 호출해 응답을 확인했다 (서명 없이, 돈이 움직이지 않는 범위). 다만 **서명, 제출, 확정까지 간 실제 결제는 아직 없다.** `finalize_payment`와 `submit_payment`의 응답은 확인하지 못했다. 응답에 필요한 필드가 없으면 응답 전체를 보여주며 멈춘다(값을 지어내지 않는다).
 
 결제 토큰은 Ethereum Sepolia의 USDC(`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`)이고 결제 방식은 `eip3009`다. 구매자는 서명만 하면 되고 토큰 승인과 가스가 필요 없다.
 

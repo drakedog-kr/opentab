@@ -52,14 +52,21 @@ try {
 
 try {
   const approve = makeApprover("live");
-  const confirmed = await approve("HSP 상점 이름과 주소 확인", {
+  const values = {
     "상점 이름(merchant_name)": merchantName,
     "수취 주소(보수형 판매자)": seller.address,
     "지불 주소(구매자 A)": buyer.address,
     금액: `${formatUsdc(amountRaw)} USD`,
     동작: pay ? "실제 결제까지 진행" : "주문 생성과 결제 준비까지 (서명·제출 없음)",
-  });
-  if (!confirmed) throw new Error("사람이 확인하지 않았습니다. 중단합니다.");
+  };
+  if (pay) {
+    // 돈이 움직이는 실행은 사람이 터미널에서 확인한다
+    if (!(await approve("HSP 상점 이름과 주소 확인", values))) throw new Error("사람이 확인하지 않았습니다. 중단합니다.");
+  } else {
+    // 서명과 제출이 없는 실행은 쓰는 값만 보여 준다. 상점 이름은 .env의 TEAM_NAME이다.
+    console.log("\n서명 없는 확인 (돈이 움직이지 않음):");
+    for (const [k, v] of Object.entries(values)) console.log(`    ${k}: ${v}`);
+  }
 
   const order = await createOrder(hsp, { merchantName, payTo: seller.address, amountRaw, description: "probe" }, log, "probe");
   record.order = order;

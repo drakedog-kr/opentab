@@ -15,7 +15,8 @@
     "web": "tsx web/server.ts",
     "seed": "tsx scripts/seed.ts",
     "preflight": "tsx scripts/preflight.ts",
-    "hsp:probe": "tsx scripts/hsp-probe.ts"
+    "hsp:probe": "tsx scripts/hsp-probe.ts",
+    "hsp:query": "tsx scripts/hsp-query.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
