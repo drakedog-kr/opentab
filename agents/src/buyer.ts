@@ -202,8 +202,22 @@ export class BuyerAgent {
 
   /** 확정은 판매자가 직접 확인한다. 확정되어 장부에 기록될 때까지 다시 묻는다. */
   async finishPayment(p: PendingPayment): Promise<SettleResult> {
+    let failures = 0;
     for (;;) {
-      const res = await post<SettleResult>(`${p.seller.url}/settle`, { flowId: p.flowId, waitMs: 30_000 });
+      let res: SettleResult;
+      try {
+        res = await post<SettleResult>(`${p.seller.url}/settle`, { flowId: p.flowId, waitMs: 30_000 });
+        failures = 0;
+      } catch (e) {
+        // 결제는 이미 제출됐다. 판매자 쪽의 일시적 오류일 수 있으니 몇 번은 다시 묻는다.
+        if (++failures >= 3) throw e;
+        this.log(this.actor, "buyer.settle_retry", `${p.seller.info.name} 판매자의 확인이 실패함 (${(e as Error).message.split("\n")[0]}). 다시 묻습니다 (${failures}/3)`, {
+          flow_id: p.flowId,
+          error: (e as Error).message,
+        });
+        await new Promise((r) => setTimeout(r, this.hsp.mode === "live" ? 10_000 : 50));
+        continue;
+      }
       if (res.done) {
         this.log(
           this.actor,

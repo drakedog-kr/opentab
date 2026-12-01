@@ -36,6 +36,8 @@ export async function checkHealth(baseUrl: string): Promise<{ status: number; bo
   return { status: res.status, body };
 }
 
+const RETRY_SAFE = new Set<HspTool>(["get_chain_config", "get_order", "query_payment", "prepare_payment", "estimate_fee"]);
+
 export class LiveHspClient extends BaseHspClient {
   readonly mode = "live" as const;
   private schemas = new Map<string, ToolSchema>();
@@ -81,8 +83,26 @@ export class LiveHspClient extends BaseHspClient {
     return s;
   }
 
+  /** 연결(세션)을 새로 만든다. 긴 실행 중에 세션이 끊겼을 때 쓴다 */
+  private async reconnect(): Promise<void> {
+    await this.client.close().catch(() => undefined);
+    const client = new Client({ name: "opentab-credit-ledger", version: "0.1.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(this.url)));
+    this.client = client;
+  }
+
   async call(tool: HspTool, args: Json): Promise<Json> {
-    const res = await this.client.callTool({ name: tool, arguments: args });
+    let res;
+    try {
+      res = await this.client.callTool({ name: tool, arguments: args });
+    } catch (e) {
+      // 도구가 준 오류가 아니라 연결 쪽 오류다. 다시 연결해 둔다.
+      await this.reconnect().catch(() => undefined);
+      // 다시 불러도 결과가 달라지지 않는 도구만 한 번 재시도한다.
+      // create_order, finalize_payment, submit_payment는 처리됐는지 알 수 없으므로 재시도하지 않는다.
+      if (!RETRY_SAFE.has(tool)) throw e;
+      res = await this.client.callTool({ name: tool, arguments: args });
+    }
     const parsed = parseToolResult(res as Json);
     if (res.isError) {
       throw new HspError(`${tool} 실패: ${JSON.stringify(parsed)}`, tool, findCode(parsed), parsed);

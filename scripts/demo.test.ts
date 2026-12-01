@@ -54,3 +54,49 @@ describe.skipIf(!hasAnvil)("데모 시나리오 (anvil + mock HSP)", () => {
     expect(after.paidCount).toBe(before.paidCount + 1);
   }, 30_000);
 });
+
+describe.skipIf(!hasAnvil)("확정된 주문 조회가 30001을 낼 때 (대체 경로로 전 구간)", () => {
+  let w: World;
+  const lines: string[] = [];
+
+  beforeAll(async () => {
+    Object.assign(process.env, {
+      LOG_QUIET: "1",
+      AUTO_APPROVE: "1",
+      HSP_MODE: "mock",
+      LEDGER_RPC_URL: "",
+      LEDGER_ADDRESS: "",
+      MOCK_HSP_STEP_MS: "20",
+      MOCK_HSP_POLL_MS: "10",
+      MOCK_HSP_INVALID_AFTER_SAFE: "1",
+      LLM_DISABLED: "1",
+    });
+    w = await createWorld({ name: "test-fallback", fresh: true });
+    const { setLogSink } = await import("../agents/src/log.js");
+    setLogSink((l) => lines.push(l));
+  }, 30_000);
+
+  afterAll(async () => {
+    delete process.env.MOCK_HSP_INVALID_AFTER_SAFE;
+    await w?.close();
+  });
+
+  it("사전 준비와 장면 1~5가 같은 기대값으로 끝난다", async () => {
+    await seed(w);
+    await scene1(w);
+    await scene2(w);
+    await scene3(w);
+    await scene4(w);
+    await scene5(w);
+  }, 60_000);
+
+  it("모든 결제 기록이 대체 경로로 확인됐다고 로그에 남는다", () => {
+    const records = lines.map((l) => JSON.parse(l)).filter((e) => /^ledger\.record/.test(e.event));
+    expect(records.length).toBe(6);
+    for (const r of records) {
+      expect(r.finality_source).toBe("hsp-gateway+onchain");
+      expect(r.last_query_payment_status).toBe("payment-safe");
+      expect(r.query_payment_error).toMatch(/30001/);
+    }
+  });
+});

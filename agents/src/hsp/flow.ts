@@ -363,6 +363,17 @@ export class HspQueryUnavailable extends Error {
   }
 }
 
+/** 확인한 내용이 주문과 다르다. 다시 조회해도 달라지지 않는다 */
+export class SettlementMismatch extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SettlementMismatch";
+  }
+}
+
+/** 조회가 이만큼 연속으로 실패하면 멈춘다 (live 15초 간격이면 5분) */
+const MAX_CONSECUTIVE_ERRORS = 20;
+
 /** 응답에서 결제 거래 해시를 찾는다 */
 export function paymentTxOf(response: Json | undefined): string | undefined {
   if (!response) return undefined;
@@ -384,6 +395,8 @@ export interface WaitState {
   lastGood?: Json;
   lastGateway?: string;
   fallbackAnnounced?: boolean;
+  /** 연속으로 실패한 조회 횟수 */
+  consecutiveErrors?: number;
 }
 
 /** flow_id로 HSP 게이트웨이의 결제 기록을 읽는다 (HSP 결제 페이지가 쓰는 결제 상태 API) */
@@ -444,6 +457,35 @@ export async function waitFinalized(
   const fb = p.fallback && (p.fallback.gateway || p.fallback.chain) ? p.fallback : undefined;
   const st = p.state ?? { last: "" };
   for (;;) {
+    try {
+      const polled = await pollOnce();
+      st.consecutiveErrors = 0;
+      if (isFinalized(polled)) return polled;
+    } catch (e) {
+      // 결과가 확정적으로 나쁜 경우는 바로 올린다
+      if (e instanceof PaymentFailed || e instanceof HspQueryUnavailable || e instanceof SettlementMismatch) throw e;
+      if (e instanceof HspError && isPaymentInvalid(e)) throw e; // 대체 경로가 없을 때의 30001
+      // 그 밖의 오류(네트워크, 일시적 서버 오류)는 잠깐의 문제일 수 있다. 계속 조회하되 연속으로 쌓이면 멈춘다.
+      st.consecutiveErrors = (st.consecutiveErrors ?? 0) + 1;
+      if (st.consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) throw e;
+      if (st.consecutiveErrors === 1) {
+        p.log(p.actor, "hsp.poll_error", `${tag} 조회 중 오류: ${(e as Error).message.split("\n")[0]}. 계속 조회합니다`, {
+          hsp: hsp.mode,
+          flow_id: p.flowId,
+          error: (e as Error).message,
+        });
+      }
+    }
+    if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, st.last || st.lastGateway || "확인 중");
+    await new Promise((r) => setTimeout(r, interval));
+  }
+
+  function isFinalized(x: Json | FinalizedPayment): x is FinalizedPayment {
+    return (x as FinalizedPayment).finalitySource !== undefined;
+  }
+
+  /** 한 번 조회한다. 확정을 확인했으면 FinalizedPayment를, 아직이면 빈 객체를 돌려준다 */
+  async function pollOnce(): Promise<Json | FinalizedPayment> {
     let res: Json | undefined;
     try {
       res = await hsp.queryPayment(
@@ -492,13 +534,13 @@ export async function waitFinalized(
         // 이 주문의 기록이 맞는지 확인한다
         const wantReq = p.paymentRequestId ?? (st.lastGood?.payment_request_id as string | undefined);
         if (wantReq && rec.payment_request_id && rec.payment_request_id !== wantReq) {
-          throw new Error(`게이트웨이의 payment_request_id(${String(rec.payment_request_id)})가 주문(${wantReq})과 다릅니다.`);
+          throw new SettlementMismatch(`게이트웨이의 payment_request_id(${String(rec.payment_request_id)})가 주문(${wantReq})과 다릅니다.`);
         }
         if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
         if (status === FINAL_STATUS) {
-          if (typeof rec.tx_signature !== "string" || !rec.tx_signature) throw new Error("게이트웨이의 확정 기록에 거래 해시가 없습니다.");
+          if (typeof rec.tx_signature !== "string" || !rec.tx_signature) throw new SettlementMismatch("게이트웨이의 확정 기록에 거래 해시가 없습니다.");
           if (knownTx && !sameAddr(rec.tx_signature, knownTx)) {
-            throw new Error(`게이트웨이의 거래 해시(${rec.tx_signature})가 query_payment가 알려 준 것(${knownTx})과 다릅니다.`);
+            throw new SettlementMismatch(`게이트웨이의 거래 해시(${rec.tx_signature})가 query_payment가 알려 준 것(${knownTx})과 다릅니다.`);
           }
           gatewayRecord = rec;
           txHash = rec.tx_signature;
@@ -511,7 +553,7 @@ export async function waitFinalized(
         const c = await fb.chain.verifier.check({ txHash, token: fb.chain.token, from: fb.chain.payer, to: fb.chain.payTo });
         if (!c.success) throw new PaymentFailed(p.flowId, "체인에서 거래 실패");
         if (c.transferredRaw < fb.chain.minRaw) {
-          throw new Error(`체인 확인 실패: 거래 ${txHash}에서 옮겨진 수량 ${c.transferredRaw}이 필요한 수량 ${fb.chain.minRaw}보다 적습니다.`);
+          throw new SettlementMismatch(`체인 확인 실패: 거래 ${txHash}에서 옮겨진 수량 ${c.transferredRaw}이 필요한 수량 ${fb.chain.minRaw}보다 적습니다.`);
         }
         if (c.finalized) {
           chain = { txHash, blockNumber: c.blockNumber, finalizedBlock: c.finalizedBlock, transferredRaw: c.transferredRaw };
@@ -562,8 +604,7 @@ export async function waitFinalized(
       }
       if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
     }
-    if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, st.last || st.lastGateway || "확인 중");
-    await new Promise((r) => setTimeout(r, interval));
+    return {};
   }
 }
 

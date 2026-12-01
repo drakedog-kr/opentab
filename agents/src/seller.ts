@@ -134,7 +134,8 @@ export interface SellerInfo {
   products: Array<{ id: string; title: string; priceRaw: string }>;
 }
 
-const SIG_VALID_SECONDS = 600n;
+/** 약정 서명의 유효 시간. 보증은 사람이 승인해야 하므로 넉넉히 둔다 */
+const SIG_VALID_SECONDS = 3600n;
 
 export class SellerAgent {
   readonly actor: string;

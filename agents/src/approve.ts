@@ -2,6 +2,7 @@
  * 서명 전과 제출 전에 사람의 승인을 받는다 (터미널 프롬프트).
  * 자동 승인(AUTO_APPROVE=1)은 모의 모드에서만 허용한다.
  */
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
 export type ApproveFn = (title: string, details: Record<string, string>) => Promise<boolean>;
@@ -19,6 +20,7 @@ export function makeApprover(hspMode: "live" | "mock"): ApproveFn {
       if (!quiet) console.log("    -> 자동 승인 (mock 모드)");
       return true;
     }
+    if (hspMode === "live") notifyHuman(title);
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
       const ans = (await rl.question("    승인하시겠습니까? [y/N] ")).trim().toLowerCase();
@@ -27,4 +29,16 @@ export function makeApprover(hspMode: "live" | "mock"): ApproveFn {
       rl.close();
     }
   };
+}
+
+/** 사람이 자리를 비웠을 수 있다. 터미널 벨과 (macOS면) 알림으로 승인이 필요함을 알린다. 실패해도 무시한다. */
+function notifyHuman(title: string) {
+  process.stdout.write("\x07");
+  if (process.platform !== "darwin") return;
+  try {
+    const script = `display notification ${JSON.stringify(`터미널에서 승인이 필요합니다: ${title}`)} with title "외상 장부 데모" sound name "Glass"`;
+    spawn("osascript", ["-e", script], { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
+  } catch {
+    /* 알림은 있으면 좋은 것일 뿐이다 */
+  }
 }

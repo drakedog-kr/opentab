@@ -118,7 +118,7 @@ export class MockHspClient extends BaseHspClient {
     super();
     this.stepMs = opts.stepMs ?? Number(process.env.MOCK_HSP_STEP_MS ?? 300);
     this.feeRaw = opts.feeRaw ?? 0n;
-    this.invalidAfterSafe = opts.invalidAfterSafe ?? false;
+    this.invalidAfterSafe = opts.invalidAfterSafe ?? process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1";
     this.now = opts.now ?? Date.now;
   }
 
@@ -335,6 +335,26 @@ export class MockHspClient extends BaseHspClient {
     const steps = Math.floor((this.now() - f.submittedAt) / this.stepMs);
     if (f.fail && steps >= 1) return "payment-failed";
     return PAYMENT_STATUS_ORDER[Math.min(steps, PAYMENT_STATUS_ORDER.length - 1)];
+  }
+
+  /** 실제 게이트웨이의 결제 기록(GET /api/v1/payment/flow/{id})과 같은 모양의 모의 기록 */
+  gatewayRecord(flowId: string): Json {
+    const f = this.flow("gateway.payment_flow", flowId);
+    const total = f.quote?.totalRaw ?? f.amountRaw;
+    const dec = (raw: bigint) => `${raw / 1_000_000n}.${(raw % 1_000_000n).toString().padStart(6, "0")}`.replace(/\.?0+$/, "");
+    const status = this.status(f) ?? "payment-required";
+    return {
+      mock: true,
+      payment_request_id: f.paymentRequestId,
+      status,
+      status_reason: status === "payment-finalized" ? "Block finalized (mock)" : undefined,
+      payer_address: f.quote?.payer ?? "",
+      to_pay_address: f.payTo,
+      token_address: MOCK_TOKEN.toLowerCase(),
+      pay_amount: dec(total),
+      usd_amount: dec(f.amountRaw),
+      tx_signature: f.txHash ?? "",
+    };
   }
 
   /** 테스트용: 제출된 결제의 (모의) 거래 해시 */

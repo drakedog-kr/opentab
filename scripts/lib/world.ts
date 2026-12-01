@@ -22,7 +22,9 @@ import {
   paymentRpcUrl,
   rpcChainVerifier,
   selectPayToken,
+  MockHspClient,
   type ChainVerifier,
+  type GatewayPaymentFetcher,
   type HspClient,
 } from "../../agents/src/hsp/index.js";
 import { IOU_STATUS_KO, Ledger, ZERO_ADDRESS, sameAddr } from "../../agents/src/ledger.js";
@@ -148,13 +150,27 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
 
   // 대체 경로 (기본 꺼짐): HSP의 query_payment가 블록 포함 뒤 조회 오류를 낼 때 확정을 확인하는 방법
   const fbCfg = finalityFallbackConfig();
-  let finalityFallback: { gateway?: boolean; chainVerifier?: ChainVerifier } | undefined;
+  let finalityFallback: { gateway?: boolean; chainVerifier?: ChainVerifier; gatewayFetcher?: GatewayPaymentFetcher } | undefined;
   if (hsp.mode === "live" && (fbCfg.gateway || fbCfg.onchain)) {
     finalityFallback = { gateway: fbCfg.gateway };
     if (fbCfg.onchain) {
       const { token } = selectPayToken(await hsp.getChainConfig({}));
       finalityFallback.chainVerifier = rpcChainVerifier(paymentRpcUrl(Number(token.chain_id)));
     }
+  }
+  if (hsp instanceof MockHspClient && process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1") {
+    // 실제 서버에서 본 현상(확정된 주문 조회 시 30001)을 모의로 재현할 때: 대체 경로도 모의 기록으로 확인한다
+    const mock = hsp;
+    finalityFallback = {
+      gatewayFetcher: async (flowId) => mock.gatewayRecord(flowId),
+      chainVerifier: {
+        rpcUrl: "mock",
+        async check({ txHash }) {
+          const ok = txHash.startsWith("mock-tx-");
+          return { success: ok, transferredRaw: ok ? 1_000_000_000n : 0n, blockNumber: 1n, finalizedBlock: 2n, finalized: ok };
+        },
+      },
+    };
   }
   const sellerBase = { trusted, products: PRODUCTS, merchantName, directory, finalityFallback };
   const conservative = new SellerAgent({ ...sellerBase, policy: CONSERVATIVE, account: consAcct }, ledger, hsp, log);
@@ -232,8 +248,9 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       for (;;) {
         const now = await led.now();
         if (now >= target) break;
-        if (process.env.LOG_QUIET !== "1") console.log(`    ... 남은 시간 약 ${target - now}초`);
-        await new Promise((r) => setTimeout(r, Math.min(15_000, Number(target - now) * 1000 + 1500)));
+        const left = Number(target - now);
+        if (process.env.LOG_QUIET !== "1") console.log(`    ... 남은 시간 약 ${left >= 120 ? `${Math.round(left / 60)}분` : `${left}초`}`);
+        await new Promise((r) => setTimeout(r, Math.min(60_000, left * 1000 + 1500)));
       }
     },
 

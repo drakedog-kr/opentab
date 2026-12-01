@@ -84,7 +84,7 @@ AUTO_APPROVE=1 npm run demo
 
 - `AUTO_APPROVE=1`을 빼면 서명 전과 제출 전에 터미널에서 승인을 묻는다. 자동 승인은 모의 모드에서만 허용된다.
 - `DEMO_PAUSE=1`을 주면 장면 사이에서 Enter를 기다린다.
-- `npm run demo -- --scenes=1,3,4`처럼 장면을 고를 수 있다.
+- `npm run demo -- --scenes=seed,1,3,4`처럼 단계를 고를 수 있다. 중간에 멈췄으면 같은 환경 변수로 `--scenes=4,5`처럼 이어 한다.
 
 ### 장부 화면
 
