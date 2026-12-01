@@ -9,7 +9,7 @@
  */
 import "dotenv/config";
 import { createPublicClient, erc20Abi, formatEther, http, type Address } from "viem";
-import { DEFAULT_HSP_URL, HspBlockedError, checkHealth } from "../agents/src/hsp/index.js";
+import { DEFAULT_HSP_URL, HspBlockedError, LiveHspClient, checkHealth, selectPayToken } from "../agents/src/hsp/index.js";
 import { formatUsdc, USDC } from "../agents/src/policy.js";
 import { loadWallets } from "../agents/src/wallets.js";
 
@@ -87,8 +87,6 @@ try {
     ]);
     row(ok(bal >= USDC_NEED[name]), `구매자 ${name}`, `${addr}  ${formatUsdc(bal)} USDC (1회 실행에 ${formatUsdc(USDC_NEED[name])} 필요), ETH ${formatEther(eth)}`);
   }
-  console.log("    ※ 구매자에게 ETH(가스)와 토큰 승인이 필요한지는 HSP 결제 방식에 달려 있다 (eip3009면 불필요, permit2면 승인 1회 필요).");
-  console.log("      live 접속이 열리면 `npm run hsp:check`의 get_chain_config 응답으로 확인한다.");
 } catch (e) {
   problems++;
   console.log(`\n[결제 체인] 조회 실패: ${(e as Error).message.split("\n")[0]}`);
@@ -100,6 +98,20 @@ const hspUrl = process.env.HSP_MCP_URL || DEFAULT_HSP_URL;
 try {
   const h = await checkHealth(hspUrl);
   row("✔", "health", `${hspUrl} 응답 ${h.status}`);
+  // 결제 방식은 실제 get_chain_config 응답에서 읽는다
+  const live = await LiveHspClient.connect(hspUrl);
+  try {
+    const { token, network } = selectPayToken(await live.getChainConfig({}));
+    const needsApproval = token.payment_protocol !== "eip3009";
+    row(
+      "✔",
+      "결제 토큰",
+      `${network.display_name ?? network.name}의 ${token.symbol} ${token.address}, 방식 ${token.payment_protocol}` +
+        (needsApproval ? ` → 구매자가 ${token.permit2_spender}에 토큰 승인을 해 둬야 함` : " → 구매자의 토큰 승인과 가스가 필요 없음"),
+    );
+  } finally {
+    await live.close();
+  }
 } catch (e) {
   const blocked = e instanceof HspBlockedError;
   problems++;

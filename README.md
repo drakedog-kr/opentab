@@ -21,7 +21,8 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 심사 규칙, HSP mock, 전 구간 시나리오 (`npm test`, 33개) | 통과 |
 | 사전 준비 + 장면 1~5, anvil + **모의 HSP** | 실행 확인. 모든 점수와 판정이 기대값과 일치 |
 | 사전 준비 + 장면 1~5, **HSK 테스트넷** + **모의 HSP** | 실행 확인 (221초, 기한과 유예는 실제로 기다림). 모든 점수와 판정이 기대값과 일치 |
-| 실제 HSP 연결 (`npm run hsp:check`) | **미확인.** 실행 환경의 IP가 HSP 허용 목록에 아직 없어 403으로 차단됨 |
+| 실제 HSP 연결 (`npm run hsp:check`) | 접속 확인. 도구 8개와 입력 스키마, `get_chain_config`를 조회함 (2026-12-01) |
+| 실제 HSP 결제 | **아직 한 건도 없음.** 주문 생성부터의 응답 형식은 실제 서버로 확인하지 못함 |
 | HSK 테스트넷 배포 | 리허설용 배포 완료 (기록은 모의 HSP 결제). 실제 HSP 실행용은 새로 배포할 예정 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
@@ -43,7 +44,11 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 - 장부에 올리는 `paymentRef`는 `keccak256("hsp:<mode>:<flow_id>")`다. 원문이 `hsp:mock:…`이면 모의 결제다. 원문은 `runs/*.jsonl`에 남는다.
 - 장부 화면은 결제 기록마다 `HSP 실제 / HSP 모의 / HSP 없음 / 확인 불가`를 표시한다.
 
-실제 HSP 연결 코드(`agents/src/hsp/live.ts`)는 작성했지만 **아직 한 번도 실제 서버와 통신하지 못했다.** 접속 시 도구 목록과 입력 스키마를 조회하고, 그 스키마에 있는 필드만 채워서 호출한다(인자를 추측하지 않는다). 스키마가 예상과 다르면 호출 전에 어떤 필수 인자가 비었는지 알려주며 멈춘다.
+실제 HSP 서버에는 접속해서 도구 8개의 입력 스키마와 `get_chain_config`를 조회했다. 호출 인자는 그 스키마에 맞췄다 (주문은 CartMandate, 결제 토큰과 결제 방식은 `get_chain_config` 응답에서 고른다). 스키마 요약은 `agents/src/hsp/live-schema.snapshot.json`에 있고, 모의 구현이 같은 인자 이름을 쓰는지 테스트가 비교한다.
+
+다만 **실제 주문 생성과 결제는 아직 하지 않았다.** `create_order`, `prepare_payment`, `query_payment`의 응답 형식은 도구 설명과 브리프를 근거로 한 것이고 실제 응답으로 확인하지 못했다. 응답에 필요한 필드가 없으면 응답 전체를 보여주며 멈춘다(값을 지어내지 않는다).
+
+결제 토큰은 Ethereum Sepolia의 USDC(`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`)이고 결제 방식은 `eip3009`다. 구매자는 서명만 하면 되고 토큰 승인과 가스가 필요 없다.
 
 ## 실행 방법
 
@@ -130,7 +135,17 @@ npm run preflight
 npm run hsp:check
 ```
 
-7. `.env`에서 `HSP_MODE=live`, `TEAM_NAME`, `LEDGER_RPC_URL=https://testnet.hsk.xyz`를 채우고 데모를 돌린다. live에서는 자동 승인이 막혀 있어 매 결제마다 사람이 승인한다.
+7. 결제 한 건으로 응답 형식과 확정 시간을 확인한다. 장부에는 기록하지 않는다. `--pay` 없이 돌리면 주문 생성과 결제 준비까지만 하고 서명과 제출은 하지 않는다.
+
+```bash
+npm run hsp:probe
+```
+
+```bash
+npm run hsp:probe -- --pay
+```
+
+8. `.env`에서 `HSP_MODE=live`, `TEAM_NAME`, `LEDGER_RPC_URL=https://testnet.hsk.xyz`를 채우고 데모를 돌린다. live에서는 자동 승인이 막혀 있어 매 결제마다 사람이 승인한다.
 
 `DAY_LENGTH_SECONDS`(하루의 길이)는 HSP 결제 확정에 걸리는 시간을 먼저 재고 정한다. 장면 4의 상환은 3일 안에, 장면 5의 대납은 3일 안에 확정돼야 한다.
 

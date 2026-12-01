@@ -77,6 +77,11 @@ export interface OrderResponse {
   amountRaw: string;
   kind: OrderKind;
   hspMode: "live" | "mock";
+  /** 결제 네트워크와 토큰 (HSP get_chain_config 기준) */
+  network: string;
+  token: string;
+  tokenSymbol: string;
+  protocol: string;
 }
 
 export interface SettleResult {
@@ -301,6 +306,10 @@ export class SellerAgent {
       amountRaw: amountRaw.toString(),
       kind: req.kind,
       hspMode: this.hsp.mode,
+      network: order.network,
+      token: order.token,
+      tokenSymbol: order.tokenSymbol,
+      protocol: order.protocol,
     };
   }
 

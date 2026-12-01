@@ -137,3 +137,62 @@ export const PAYMENT_STATUS_ORDER = [
   "payment-finalized",
 ] as const;
 export const FINAL_STATUS = "payment-finalized";
+
+// ---------------------------------------------------------------- 결제 토큰 (get_chain_config)
+
+export interface ChainToken {
+  address: string;
+  chain_id: number;
+  decimals: number;
+  symbol: string;
+  name?: string;
+  /** eip3009 또는 permit2 */
+  payment_protocol: string;
+  permit2_spender?: string;
+  version?: string;
+}
+
+export interface ChainNetwork {
+  chain_id: number;
+  name: string;
+  display_name?: string;
+  is_testnet?: boolean;
+}
+
+export interface PayToken {
+  token: ChainToken;
+  network: ChainNetwork;
+}
+
+/** 주최 측 안내의 결제용 테스트 토큰: Ethereum Sepolia의 Circle 테스트 USDC */
+export const DEFAULT_PAY_CHAIN_ID = 11155111;
+export const DEFAULT_PAY_TOKEN = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
+
+/**
+ * get_chain_config 응답에서 결제에 쓸 토큰을 고른다.
+ * 네트워크, 토큰 주소, 소수 자릿수, 결제 방식은 이 응답의 값을 쓴다. 응답에 없는 토큰이면 실패한다.
+ */
+export function selectPayToken(
+  config: Json,
+  want: { chainId?: number; address?: string } = {},
+): PayToken {
+  const chainId = want.chainId ?? Number(process.env.HSP_PAY_CHAIN_ID || DEFAULT_PAY_CHAIN_ID);
+  const address = (want.address ?? (process.env.HSP_PAY_TOKEN || DEFAULT_PAY_TOKEN)).toLowerCase();
+  const tokens = (config.tokens as ChainToken[] | undefined) ?? [];
+  const networks = (config.networks as ChainNetwork[] | undefined) ?? [];
+  const token = tokens.find((t) => Number(t.chain_id) === chainId && String(t.address).toLowerCase() === address);
+  const network = networks.find((n) => Number(n.chain_id) === chainId);
+  if (!token || !network) {
+    const enabled = tokens.map((t) => `${t.symbol}@${t.chain_id}(${t.address})`).join(", ");
+    throw new HspError(
+      `get_chain_config에 결제 토큰이 없습니다: chain ${chainId}, ${address}. 사용 가능한 토큰: ${enabled || "없음"}`,
+      "get_chain_config",
+      undefined,
+      config,
+    );
+  }
+  if (!token.payment_protocol) {
+    throw new HspError(`토큰 ${token.symbol}의 payment_protocol이 응답에 없습니다.`, "get_chain_config", undefined, token);
+  }
+  return { token, network };
+}

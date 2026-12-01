@@ -1,0 +1,108 @@
+{
+  "fetched_at": "2026-12-01T09:25:50.579Z",
+  "url": "https://mcp-qa.hashkeymerchant.com/",
+  "tools": {
+    "get_chain_config": {
+      "properties": [],
+      "required": []
+    },
+    "create_order": {
+      "properties": [
+        "cart_mandate",
+        "merchant_name",
+        "pay_to",
+        "redirect_url"
+      ],
+      "required": [
+        "cart_mandate",
+        "merchant_name",
+        "pay_to"
+      ]
+    },
+    "get_order": {
+      "properties": [
+        "flow_id"
+      ],
+      "required": [
+        "flow_id"
+      ]
+    },
+    "estimate_fee": {
+      "properties": [
+        "merchant_name",
+        "payment_payload",
+        "payment_request_id"
+      ],
+      "required": [
+        "merchant_name",
+        "payment_payload",
+        "payment_request_id"
+      ]
+    },
+    "prepare_payment": {
+      "properties": [
+        "flow_id",
+        "payer",
+        "protocol"
+      ],
+      "required": [
+        "flow_id",
+        "payer",
+        "protocol"
+      ]
+    },
+    "finalize_payment": {
+      "properties": [
+        "cart_hash",
+        "payment_mandate_contents",
+        "payment_payload",
+        "signature"
+      ],
+      "required": [
+        "cart_hash",
+        "payment_mandate_contents",
+        "payment_payload",
+        "signature"
+      ]
+    },
+    "submit_payment": {
+      "properties": [
+        "payment_mandate_json"
+      ],
+      "required": [
+        "payment_mandate_json"
+      ]
+    },
+    "query_payment": {
+      "properties": [
+        "expected_merchant_name",
+        "flow_id",
+        "payment_request_id"
+      ],
+      "required": [
+        "expected_merchant_name"
+      ]
+    }
+  },
+  "pay_token": {
+    "token": {
+      "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      "chain_id": 11155111,
+      "decimals": 6,
+      "icon_url": "https://static-stg.hashkeymerchant.com/usdc-logo.svg",
+      "is_stablecoin": true,
+      "name": "USDC",
+      "payment_protocol": "eip3009",
+      "permit2_spender": "0x85Afd346143690AFbEc392524A8bae1e9ea8f500",
+      "symbol": "USDC",
+      "version": "2"
+    },
+    "network": {
+      "chain_id": 11155111,
+      "display_name": "Ethereum Sepolia",
+      "icon_url": "https://static-stg.hashkeymerchant.com/eth-logo.svg",
+      "is_testnet": true,
+      "name": "sepolia"
+    }
+  }
+}

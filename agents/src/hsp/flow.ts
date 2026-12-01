@@ -1,11 +1,12 @@
 /**
- * HSP 결제 절차 (브리프 8절).
+ * HSP 결제 절차 (브리프 8절). 인자 형식은 실제 HSP MCP 서버의 입력 스키마를 따른다.
  *
  * 판매 측: createOrder -> (구매 측 결제) -> waitFinalized -> 장부 기록
- * 구매 측: payOrder = prepare -> [승인] -> 서명 -> finalize -> [승인] -> submit
+ * 구매 측: payOrder = prepare -> [검증] -> [승인] -> 서명 -> finalize -> [승인] -> submit
  *
  * 인자는 buildArgs()가 조회한 스키마에 맞춰 만든다. 응답은 고치지 않고 다음 단계에 넘긴다.
  */
+import { randomBytes } from "node:crypto";
 import { keccak256, toHex, type Hex, type LocalAccount } from "viem";
 import type { ApproveFn } from "../approve.js";
 import type { LogFn } from "../log.js";
@@ -16,6 +17,8 @@ import {
   HspError,
   buildArgs,
   pick,
+  selectPayToken,
+  type ChainToken,
   type HspClient,
   type Json,
 } from "./client.js";
@@ -39,9 +42,29 @@ export interface Order {
   payTo: string;
   merchantName: string;
   mode: "live" | "mock";
+  /** 결제 네트워크와 토큰 (get_chain_config 기준) */
+  network: string;
+  chainId: number;
+  token: string;
+  tokenSymbol: string;
+  protocol: string;
 }
 
-/** 판매 측: 네트워크와 토큰을 확인하고 주문을 만든다. */
+const X402 = "https://www.x402.org/";
+const CART_TTL_MS = 2 * 60 * 60 * 1000;
+
+/** 6자리 정수를 USD 문자열로. 센트 단위면 "2.00", 그보다 잘면 필요한 자릿수까지 */
+export function usdString(raw: bigint): string {
+  if (raw % 10_000n === 0n) {
+    const cents = raw / 10_000n;
+    return `${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;
+  }
+  return formatUsdc(raw);
+}
+
+const sameAddr = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
+
+/** 판매 측: 네트워크와 토큰을 확인하고 주문(CartMandate)을 만든다. */
 export async function createOrder(
   hsp: HspClient,
   p: { merchantName: string; payTo: string; amountRaw: bigint; description?: string },
@@ -49,66 +72,144 @@ export async function createOrder(
   actor: string,
 ): Promise<Order> {
   const config = await hsp.getChainConfig(buildArgs("get_chain_config", hsp.inputSchema("get_chain_config"), {}));
-  log(actor, "hsp.get_chain_config", `[HSP ${hsp.mode}] 네트워크와 토큰 확인`, { hsp: hsp.mode, config });
+  const { token, network } = selectPayToken(config);
+  if (Number(token.decimals) !== 6) {
+    throw new HspError(`결제 토큰의 소수 자릿수가 6이 아닙니다 (${token.decimals}). 장부는 6자리 USD 단위를 씁니다.`, "get_chain_config");
+  }
+  log(actor, "hsp.get_chain_config", `[HSP ${hsp.mode}] 결제 수단 확인: ${network.display_name ?? network.name}의 ${token.symbol} (${token.payment_protocol})`, {
+    hsp: hsp.mode,
+    network: network.name,
+    chain_id: token.chain_id,
+    token: token.address,
+    protocol: token.payment_protocol,
+  });
 
-  const schema = hsp.inputSchema("create_order");
-  const amountType = (schema.properties?.amount as { type?: string } | undefined)?.type;
-  const usd = formatUsdc(p.amountRaw);
-  const args = buildArgs("create_order", schema, {
+  const id = `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+  const usd = usdString(p.amountRaw);
+  const amount = { currency: "USD", value: usd };
+  const paymentRequestId = `PAY-${id}`;
+  // merchant_authorization은 넣지 않는다. 서버가 merchant_name을 덮어쓰고 서명한다.
+  const cartMandate = {
+    contents: {
+      id: `ORDER-${id}`,
+      user_cart_confirmation_required: true,
+      cart_expiry: new Date(Date.now() + CART_TTL_MS).toISOString(),
+      payment_request: {
+        method_data: [
+          {
+            supported_methods: X402,
+            data: {
+              x402Version: 2,
+              network: network.name,
+              chain_id: Number(token.chain_id),
+              contract_address: token.address,
+              pay_to: p.payTo,
+              coin: token.symbol,
+            },
+          },
+        ],
+        details: {
+          id: paymentRequestId,
+          display_items: [{ label: p.description ?? "주문", amount }],
+          total: { label: "Total", amount },
+        },
+      },
+    },
+  };
+
+  const args = buildArgs("create_order", hsp.inputSchema("create_order"), {
     merchant_name: p.merchantName,
     pay_to: p.payTo,
-    amount: amountType === "number" ? Number(usd) : usd,
-    currency: "USD",
-    description: p.description,
+    cart_mandate: cartMandate,
   });
   const res = await hsp.createOrder(args);
   const order: Order = {
     flowId: String(pick("create_order", res, "flow_id")),
-    paymentRequestId: String(pick("create_order", res, "payment_request_id")),
+    // details.id가 payment_request_id가 된다 (도구 설명). 응답에 있으면 그 값을 쓴다.
+    paymentRequestId: String(res.payment_request_id ?? paymentRequestId),
     amountRaw: p.amountRaw,
     payTo: p.payTo,
     merchantName: p.merchantName,
     mode: hsp.mode,
+    network: network.name,
+    chainId: Number(token.chain_id),
+    token: token.address,
+    tokenSymbol: token.symbol,
+    protocol: token.payment_protocol,
   };
   log(actor, "hsp.create_order", `[HSP ${hsp.mode}] 주문 생성 ${usd} USD, flow_id ${order.flowId}`, {
     hsp: hsp.mode,
     flow_id: order.flowId,
     payment_request_id: order.paymentRequestId,
     args,
+    response: res,
   });
   return order;
 }
 
-function pickProtocol(config: Json): string | undefined {
-  if (process.env.HSP_PROTOCOL) return process.env.HSP_PROTOCOL;
-  for (const key of ["protocols", "supported_protocols", "payment_protocols"]) {
-    const v = config[key];
-    if (Array.isArray(v) && typeof v[0] === "string") return v[0];
+/**
+ * 서명하기 전에, 서명할 EIP-712 데이터가 우리가 아는 값과 같은지 확인한다.
+ * 수취 주소, 지불 주소, 금액, 토큰 컨트랙트, 체인이 하나라도 다르면 서명하지 않는다.
+ */
+export function checkTypedData(
+  eip712: any,
+  want: { protocol: string; payer: string; payTo: string; token: ChainToken; totalRaw: bigint },
+): void {
+  const fail = (why: string) => {
+    throw new TypedDataMismatch(`서명할 데이터가 예상과 다릅니다: ${why}. 서명하지 않습니다.`);
+  };
+  const { domain, message, primaryType } = eip712 ?? {};
+  if (!domain || !message || !primaryType) fail("domain, message, primaryType 중 빠진 것이 있음");
+  if (Number(domain.chainId) !== Number(want.token.chain_id)) fail(`chainId ${domain.chainId} (기대 ${want.token.chain_id})`);
+
+  if (want.protocol === "eip3009") {
+    if (!/^(Transfer|Receive)WithAuthorization$/.test(primaryType)) fail(`primaryType ${primaryType}`);
+    if (!sameAddr(domain.verifyingContract, want.token.address)) fail(`토큰 컨트랙트 ${domain.verifyingContract}`);
+    if (!sameAddr(message.from, want.payer)) fail(`지불 주소 ${message.from}`);
+    if (!sameAddr(message.to, want.payTo)) fail(`수취 주소 ${message.to} (기대 ${want.payTo})`);
+    if (BigInt(message.value) !== want.totalRaw) fail(`금액 ${message.value} (token_total_raw ${want.totalRaw})`);
+    return;
   }
-  for (const key of ["protocol", "payment_protocol"]) {
-    if (typeof config[key] === "string") return config[key] as string;
+  if (want.protocol === "permit2") {
+    if (!/^Permit(Witness)?TransferFrom$/.test(primaryType)) fail(`primaryType ${primaryType}`);
+    if (!sameAddr(message.permitted?.token, want.token.address)) fail(`토큰 컨트랙트 ${message.permitted?.token}`);
+    if (BigInt(message.permitted?.amount ?? -1) !== want.totalRaw) fail(`금액 ${message.permitted?.amount}`);
+    if (!sameAddr(message.spender, want.token.permit2_spender)) fail(`spender ${message.spender} (기대 ${want.token.permit2_spender})`);
+    return;
   }
-  return undefined;
+  fail(`모르는 결제 방식 ${want.protocol}`);
+}
+
+export class TypedDataMismatch extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TypedDataMismatch";
+  }
 }
 
 export interface PayParams {
   flowId: string;
   account: LocalAccount;
-  /** 구매자가 알고 있는 수취 주소. prepare 응답과 다르면 중단한다 */
+  /** 구매자가 알고 있는 수취 주소. 서명할 데이터와 다르면 중단한다 */
   expectedPayTo: string;
-  /** 구매자가 동의한 금액. prepare 응답이 이보다 크면 중단한다 */
-  maxAmountRaw: bigint;
+  /** 구매자가 동의한 주문 금액 */
+  amountRaw: bigint;
+  /** 주문 금액 위에 붙는 수수료(가스 대납 등)를 어디까지 허용할지 */
+  maxFeeRaw: bigint;
   approve: ApproveFn;
   log: LogFn;
   actor: string;
 }
 
-/** 구매 측: prepare -> 승인 -> 서명 -> finalize -> 승인 -> submit. 견적 만료(30043)면 prepare부터 다시. */
-export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitted: Json | null }> {
+export const DEFAULT_MAX_FEE_RAW = BigInt(Math.round(Number(process.env.MAX_HSP_FEE_USDC ?? "0.5") * 1_000_000));
+
+/** 구매 측: prepare -> 검증 -> 승인 -> 서명 -> finalize -> 승인 -> submit. 견적 만료(30043)면 prepare부터 다시. */
+export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitted: Json | null; totalRaw: bigint }> {
   const { log, actor } = p;
   const tag = `[HSP ${hsp.mode}]`;
   const config = await hsp.getChainConfig(buildArgs("get_chain_config", hsp.inputSchema("get_chain_config"), {}));
-  const protocol = pickProtocol(config);
+  const { token, network } = selectPayToken(config);
+  const protocol = token.payment_protocol;
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -119,27 +220,29 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
           protocol,
         }),
       );
-      const payTo = String(pick("prepare_payment", prep, "pay_to"));
       const totalRaw = BigInt(String(pick("prepare_payment", prep, "token_total_raw")));
       const eip712 = pick<any>("prepare_payment", prep, "eip712");
-      log(actor, "hsp.prepare_payment", `${tag} 결제 준비: ${formatUsdc(totalRaw)} USDC -> ${payTo}`, {
+      const feeRaw = totalRaw - p.amountRaw;
+      log(actor, "hsp.prepare_payment", `${tag} 결제 준비: 총 ${formatUsdc(totalRaw)} ${token.symbol} (주문 ${formatUsdc(p.amountRaw)} + 수수료 ${formatUsdc(feeRaw)})`, {
         hsp: hsp.mode,
         flow_id: p.flowId,
-        pay_to: payTo,
         token_total_raw: totalRaw,
+        order_amount_raw: p.amountRaw,
+        fee_raw: feeRaw,
+        response_keys: Object.keys(prep),
       });
 
-      if (payTo.toLowerCase() !== p.expectedPayTo.toLowerCase()) {
-        throw new Error(`수취 주소가 다릅니다. 기대 ${p.expectedPayTo}, HSP 응답 ${payTo}. 서명하지 않습니다.`);
+      if (feeRaw < 0n) throw new Error(`HSP가 준 금액(${totalRaw})이 주문 금액(${p.amountRaw})보다 작습니다. 서명하지 않습니다.`);
+      if (feeRaw > p.maxFeeRaw) {
+        throw new Error(`수수료 ${formatUsdc(feeRaw)}가 허용 한도 ${formatUsdc(p.maxFeeRaw)}를 넘습니다. 서명하지 않습니다.`);
       }
-      if (totalRaw > p.maxAmountRaw) {
-        throw new Error(`금액이 동의한 한도를 넘습니다. 한도 ${p.maxAmountRaw}, HSP 응답 ${totalRaw}. 서명하지 않습니다.`);
-      }
+      checkTypedData(eip712, { protocol, payer: p.account.address, payTo: p.expectedPayTo, token, totalRaw });
 
       const details = {
-        "수취 주소": payTo,
+        "수취 주소": p.expectedPayTo,
         "지불 주소": p.account.address,
-        token_total_raw: `${totalRaw} (${formatUsdc(totalRaw)} USDC)`,
+        token_total_raw: `${totalRaw} (${formatUsdc(totalRaw)} ${token.symbol}` + (feeRaw > 0n ? `, 수수료 ${formatUsdc(feeRaw)} 포함)` : ")"),
+        "토큰": `${token.symbol} ${token.address} (${network.display_name ?? network.name}, ${protocol})`,
         flow_id: p.flowId,
         "HSP 실행": hsp.mode === "live" ? "실제(live)" : "모의(mock)",
       };
@@ -147,33 +250,19 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
 
       // 받은 eip712 데이터를 고치지 않고 그대로 서명한다.
       const signature = await p.account.signTypedData(eip712);
-      log(actor, "hsp.sign", `${tag} EIP-712 서명 완료`, { hsp: hsp.mode, flow_id: p.flowId });
+      log(actor, "hsp.sign", `${tag} EIP-712 서명 완료 (${eip712.primaryType})`, { hsp: hsp.mode, flow_id: p.flowId });
 
-      // 서명과 prepare_payment가 준 값을 그대로 넘긴다.
-      const fin = await hsp.finalizePayment(
-        buildArgs("finalize_payment", hsp.inputSchema("finalize_payment"), {
-          ...prep,
-          flow_id: p.flowId,
-          payer: p.account.address,
-          protocol,
-          signature,
-        }),
-      );
-      const mandate = pick("finalize_payment", fin, "payment_mandate_json");
-      log(actor, "hsp.finalize_payment", `${tag} 결제 위임장 수신`, { hsp: hsp.mode, flow_id: p.flowId });
+      // 서명과 prepare_payment가 준 값을 그대로 넘긴다 (스키마에 있는 필드만).
+      const fin = await hsp.finalizePayment(buildArgs("finalize_payment", hsp.inputSchema("finalize_payment"), { ...prep, signature }));
+      pick("finalize_payment", fin, "payment_mandate_json");
+      log(actor, "hsp.finalize_payment", `${tag} 결제 위임장 수신`, { hsp: hsp.mode, flow_id: p.flowId, response_keys: Object.keys(fin) });
 
       if (!(await p.approve("결제 제출", details))) throw new ApprovalDenied("제출");
 
       let submitted: Json | null = null;
       try {
         // payment_mandate_json을 고치지 않는다.
-        submitted = await hsp.submitPayment(
-          buildArgs("submit_payment", hsp.inputSchema("submit_payment"), {
-            ...fin,
-            flow_id: p.flowId,
-            payment_mandate_json: mandate,
-          }),
-        );
+        submitted = await hsp.submitPayment(buildArgs("submit_payment", hsp.inputSchema("submit_payment"), { ...fin }));
       } catch (e) {
         if (e instanceof HspError) throw e;
         // 응답이 불확실하다. 새 주문을 만들지 않고 같은 flow_id를 조회하도록 넘긴다.
@@ -181,10 +270,10 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
           hsp: hsp.mode,
           flow_id: p.flowId,
         });
-        return { submitted: null };
+        return { submitted: null, totalRaw };
       }
       log(actor, "hsp.submit_payment", `${tag} 결제 제출됨`, { hsp: hsp.mode, flow_id: p.flowId, response: submitted });
-      return { submitted };
+      return { submitted, totalRaw };
     } catch (e) {
       if (e instanceof HspError && e.code === HSP_ERR_QUOTE_EXPIRED && attempt < 3) {
         log(actor, "hsp.quote_expired", `${tag} 견적 만료(30043). prepare_payment부터 다시 합니다 (${attempt}/3)`, {
@@ -259,6 +348,8 @@ export async function waitFinalized(
         hsp: hsp.mode,
         flow_id: p.flowId,
         status,
+        // 실제 응답을 그대로 남긴다 (거래 해시 등)
+        response: res,
       });
       last = status;
     }

@@ -7,7 +7,7 @@
  */
 import type { Address, Hex, LocalAccount } from "viem";
 import type { ApproveFn } from "./approve.js";
-import { ApprovalDenied, payOrder, type HspClient } from "./hsp/index.js";
+import { ApprovalDenied, DEFAULT_MAX_FEE_RAW, payOrder, type HspClient } from "./hsp/index.js";
 import { get, post, serve, type Served } from "./http.js";
 import { ZERO_ADDRESS, sameAddr, termsFromWire, type Ledger, type TermsWire } from "./ledger.js";
 import type { LogFn } from "./log.js";
@@ -173,7 +173,8 @@ export class BuyerAgent {
       flowId: order.flowId,
       account: this.cfg.account,
       expectedPayTo: seller.info.address,
-      maxAmountRaw: amount,
+      amountRaw: amount,
+      maxFeeRaw: DEFAULT_MAX_FEE_RAW,
       approve: this.approve,
       log: this.log,
       actor: this.actor,

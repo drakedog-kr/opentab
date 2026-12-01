@@ -157,6 +157,18 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     hsp: hsp.mode,
   });
 
+  if (hsp.mode === "live") {
+    // HSP는 상점 이름, 수취 주소, 지불 주소를 사람이 확인한 값으로만 쓰라고 요구한다. 실행마다 한 번 확인한다.
+    const confirmed = await approve("HSP 상점 이름과 주소 확인 (이 실행 전체에 적용)", {
+      "상점 이름(merchant_name)": merchantName,
+      "수취 주소: 보수형 판매자": consAcct.address,
+      "수취 주소: 공격형 판매자": aggrAcct.address,
+      "지불 주소: 구매자 A": aAcct.address,
+      "지불 주소: 구매자 B": bAcct.address,
+    });
+    if (!confirmed) throw new Error("사람이 상점 이름과 주소를 확인하지 않았습니다. 중단합니다.");
+  }
+
   await conservative.listen();
   await aggressive.listen();
   const refs = { conservative: await A.discover(conservative.url), aggressive: await A.discover(aggressive.url) };
