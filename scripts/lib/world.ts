@@ -77,6 +77,12 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   // 배포 키는 이미 배포된 장부를 쓸 때는 없어도 된다
   const wallets = loadWallets(isAnvil, process.env.LEDGER_ADDRESS?.trim() ? ["DEPLOYER_KEY"] : []);
   const { deployer, conservative: consAcct, aggressive: aggrAcct, A: aAcct, B: bAcct, fake } = wallets;
+  if (isAnvil) {
+    // .env의 지갑은 로컬 체인에 잔액이 없다. 장부 기록에 쓸 가스를 채워 둔다 (anvil에서만 되는 일).
+    for (const a of Object.values(wallets)) {
+      await rpc(rpcUrl, "anvil_setBalance", [a.address, "0x56bc75e2d63100000"]); // 100 ETH
+    }
+  }
 
   // ------------------------------------------------------------ 장부
   const dayLengthEnv = BigInt(process.env.DAY_LENGTH_SECONDS || "60");
@@ -266,13 +272,19 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   return world;
 }
 
-async function probeChain(rpcUrl: string): Promise<number> {
+async function rpc<T = unknown>(rpcUrl: string, method: string, params: unknown[] = []): Promise<T> {
   const res = await fetch(rpcUrl, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
-  return Number(((await res.json()) as { result: string }).result);
+  const body = (await res.json()) as { result?: T; error?: { message: string } };
+  if (body.error) throw new Error(`${method}: ${body.error.message}`);
+  return body.result as T;
+}
+
+async function probeChain(rpcUrl: string): Promise<number> {
+  return Number(await rpc<string>(rpcUrl, "eth_chainId"));
 }
 
 async function freePort(): Promise<number> {
