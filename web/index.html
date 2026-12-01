@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenTab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 200 200%22%3E%3Crect width=%22200%22 height=%22200%22 rx=%2246%22 fill=%22%230B0B0C%22/%3E%3Cg transform=%22translate%28100 100%29 scale%280.66%29 translate%28-100 -100%29%22%3E%3Ccircle cx=%22100%22 cy=%22100%22 r=%2250%22 fill=%22none%22 stroke=%22%23F7F7F5%22 stroke-width=%2219%22/%3E%3Cpath d=%22M100 50H158M143.3 125L114.3 175.23M56.7 125L27.7 74.77%22 fill=%22none%22 stroke=%22%23F7F7F5%22 stroke-width=%2219%22/%3E%3C/g%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1b19; --muted: #6f6b63; --line: #e4e1d9;
@@ -27,7 +28,8 @@
   }
   main { max-width: 1080px; margin: 0 auto; padding: 28px 24px 64px; }
   header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap; margin-bottom: 28px; }
-  h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  h1 svg { width: 30px; height: 30px; flex: none; }
   .sub { color: var(--muted); margin-top: 2px; }
   .meta { text-align: right; font-size: 13px; color: var(--muted); }
   .meta a, td a, .ev a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
@@ -84,7 +86,7 @@
 <main>
   <header>
     <div>
-      <h1>OpenTab</h1>
+      <h1><svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="50" fill="none" stroke="currentColor" stroke-width="19"/><path d="M100 50H158M143.3 125L114.3 175.23M56.7 125L27.7 74.77" fill="none" stroke="currentColor" stroke-width="19"/></svg>OpenTab</h1>
       <div class="sub">A shared credit record for pay-later trades between AI agents</div>
     </div>
     <div class="meta" id="meta">Loading…</div>

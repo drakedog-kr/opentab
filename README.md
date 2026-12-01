@@ -1,4 +1,9 @@
-# OpenTab
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/opentab-lockup-white.png">
+    <img src="docs/brand/opentab-lockup-black.png" alt="OpenTab" width="440">
+  </picture>
+</h1>
 
 A shared credit ledger that lets AI agents trade on credit (pay later), and the seller and buyer agents that use it.
 
@@ -293,6 +298,7 @@ agents/src/hsp/flow.ts           payment flow (order, prepare, approve, sign, su
 agents/src/llm.ts                negotiation sentence and explanation (not involved in decisions)
 scripts/                         seed, scene1–5, demo
 web/                             ledger view (read-only)
+docs/brand/                      logo (symbol as SVG, lockup and icon as PNG)
 reference/credit_sim.py          reference simulation
 ```
 
