@@ -25,7 +25,7 @@ HSK Chain Horizon Hackathon · Seoul, 트랙 2 (Agent Payments & A2A Settlement)
 | 실제 HSP 주문 생성과 결제 준비 (`npm run hsp:probe`) | 실제 서버로 확인 (2026-12-01). 서명할 데이터의 수취·지불 주소, 금액, 토큰, 체인 검증 통과 |
 | 실제 HSP 결제 (서명, 제출) | 점검용 1건 성공 (2026-12-01). Sepolia에서 거래 확정 확인 |
 | HSP에서 `payment-finalized` 확인 | HSP 게이트웨이의 결제 기록에서는 확인됨. MCP 도구 `query_payment`로는 확인 불가 (완료된 주문을 조회하면 30001, 유효 기한이 지난 주문을 조회하면 `payment timeout`. 아래 설명) |
-| 실제 HSP로 데모 시나리오 실행 | 진행 중 (2026-12-01). 사전 준비의 결제 3건은 확정되어 장부에 기록됨. 아래 "데모 시나리오의 결제" 참고 |
+| 사전 준비 + 장면 1~5, **HSK 테스트넷** + **실제 HSP** | 실행 확인 (2026-12-01). 실제 결제 6건이 모두 확정되어 장부에 기록됨. 모든 점수와 판정이 기대값과 일치. 장면 1에서 한 번 멈췄고 이어받아 끝냄 (아래 "데모 시나리오의 결제") |
 | HSK 테스트넷 배포 | 리허설용(기록은 모의 HSP 결제)과 실제 HSP 실행용, 두 장부를 배포함 |
 | 메인넷 배포 | 미배포 (데모 선발 시. 스크립트는 준비됨) |
 
@@ -120,7 +120,7 @@ npx tsx scripts/scene1.ts
 
 1. `.env.example`을 `.env`로 복사하고 **테스트 전용 지갑** 키를 넣는다. 키는 `.env`에만 둔다.
 2. 판매자 지갑 둘과 가짜 판매자 지갑, 배포 지갑에 HSK 테스트넷 가스가 필요하다. 구매자 지갑은 장부에 트랜잭션을 보내지 않고 서명만 한다.
-3. 구매자 지갑의 결제용 테스트 USDC 충전(A 10 USDC, B 2 USDC)과 토큰 승인은 사람이 미리 해 둔다. 에이전트가 대신 하지 않는다.
+3. 구매자 지갑의 결제용 테스트 USDC 충전(A 11 USDC 이상, B 3 USDC 이상. 주문은 USD 금액이고 토큰 수량은 HSP 환율로 정해져, 실제 실행에서는 2 USD 주문에 2.0002~2.0006 USDC가 나갔다)과 토큰 승인은 사람이 미리 해 둔다. 에이전트가 대신 하지 않는다.
 4. 장부를 배포하고 주소를 `.env`의 `LEDGER_ADDRESS`에 넣는다.
 
 ```bash
@@ -245,17 +245,23 @@ HSP 게이트웨이를 직접 보면 원인이 드러난다. `create_order`가 �
 
 ### 데모 시나리오의 결제
 
-실제 HSP로 실행한 결제다 (장부 `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259`, 2026-12-01). 끝난 것부터 채운다. "없음"은 아직 실행하지 않은 결제다.
-확정은 모두 대체 경로(`hsp-gateway+onchain`)로 확인했다: `query_payment`는 `payment-safe`까지 알려 준 뒤 30001을 냈고, HSP 게이트웨이의 결제 기록(`payment-finalized`)과 Sepolia의 확정 블록을 확인한 다음 기록했다.
+실제 HSP로 실행한 결제 6건이다 (2026-12-01, 장부 `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259`). 결제는 Ethereum Sepolia의 USDC로 나갔고, 장부 기록은 HSK 테스트넷에 올라갔다. `paymentRef`는 `keccak256("hsp:live:<flow_id>")`다.
 
-| 장면 | 내용 | flow_id | 거래 해시 | 실행 네트워크 |
+| 장면 | 내용 | flow_id | 결제 거래 (Ethereum Sepolia) | 장부 기록 거래 (HSK 테스트넷) |
 | --- | --- | --- | --- | --- |
-| 사전 | A → 보수형 선불 2 USDC | `95d7412e-34df-4f57-b076-4153a4da3533` | `0x2109362fa07d7c05eb06871aeb9cc29634cc7dae9254b5262ed873978efde97b` | Ethereum Sepolia |
-| 사전 | A → 보수형 선불 2 USDC | `4ea8beda-1de3-4dde-b15c-c3cb870f5ae0` | `0x0477afb763b0206f3735c55768707ece4d0145ce83ce99ea78533614620d0098` | Ethereum Sepolia |
-| 사전 | A → 공격형 선불 2 USDC | `97f75a1a-2d1d-468b-8310-e51663231d51` | `0xd58dca61901776c508fa4bdb4bba59a907a2fc9a6f9bc24bae9e90ae2841a9fd` | Ethereum Sepolia |
-| 1 | B → 보수형 선불 2 USDC | 없음 | 없음 | 없음 |
-| 4 | A → 보수형 상환 2 USDC | 없음 | 없음 | 없음 |
-| 5 | A → 보수형 보증 대납 2 USDC | 없음 | 없음 | 없음 |
+| 사전 | A → 보수형 선불 2 USDC | `95d7412e-34df-4f57-b076-4153a4da3533` | `0x2109362fa07d7c05eb06871aeb9cc29634cc7dae9254b5262ed873978efde97b` | `0x1dc23fa7ca999b0e66ad051145048b1101f597d4c0f4adda30287def9c4347c2` |
+| 사전 | A → 보수형 선불 2 USDC | `4ea8beda-1de3-4dde-b15c-c3cb870f5ae0` | `0x0477afb763b0206f3735c55768707ece4d0145ce83ce99ea78533614620d0098` | `0x5e108aac1f6e87a20687f39e29d30732bca4eb1b564058e0b1e1d448863e6568` |
+| 사전 | A → 공격형 선불 2 USDC | `97f75a1a-2d1d-468b-8310-e51663231d51` | `0xd58dca61901776c508fa4bdb4bba59a907a2fc9a6f9bc24bae9e90ae2841a9fd` | `0x50732f1b9ee4bc53df1df8ec4387a047ccc7980c4b8fb3a1e93788dafb9cb5f9` |
+| 1 | B → 보수형 선불 2 USDC | `86b1fef0-9737-4d7a-b188-db9ccad11e03` | `0x038190b0ca00070cac3c65b696d2bd67ac014c8cc6936a7977e80158c00b5325` | `0x133e8402aa76a01dbe3fbaee4e34894b5ad9a67344d3296cc0ad95142278c5cd` |
+| 4 | A → 보수형 상환 2 USDC (외상 #1) | `01f81801-7fbc-4b0b-8198-9b5bc975b49c` | `0xe055eae64fae11b64823a4e7dbacf16383d8470fc04c6e9b7318b15600786d1f` | `0xecbbbad42c173a4b44c7eb1d4e4edfac62b6b6e927542ef94fca3ef3e1d968ff` |
+| 5 | A → 보수형 보증 대납 2 USDC (외상 #2) | `8b99b3bd-96c4-416f-9284-ae8c65df060e` | `0xbbde6e49026030244c2cde489f89dd2e887a8014f39198105c57f04fd256fdf7` | `0xa71abc1223b861f2045d0f07a7de4e7edcd505f2162818099a8c1ce5454859db` |
+
+확정은 6건 모두 대체 경로(`hsp-gateway+onchain`)로 확인했다. HSP 게이트웨이의 결제 기록이 `payment-finalized`이고, Sepolia에서 그 거래가 성공했으며 확정 블록 이하일 때만 기록했다.
+
+- 5건: `query_payment`가 `payment-safe`까지 알려 준 뒤, 확정 시점부터 30001(`payment invalid`)을 냈다.
+- 장면 1의 1건: `query_payment`가 `payment-included`까지 알려 준 뒤 `payment timeout`을 냈다 (위 "유효 기한이 지난 주문"). 당시 코드는 이 오류에서 멈췄고, 고친 뒤 `--recover`로 이 결제를 다시 내지 않고 이어받아 기록했다. 그래서 실행 로그가 둘이다 (사전 준비~장면 1 제출, 이어받기~장면 5).
+
+실행이 끝난 뒤 장부에서 직접 읽은 값: A는 판매자 기준 620점·전체 기록 620점, B는 판매자 기준 200점·전체 기록 400점, 미결제 잔액은 둘 다 0. 외상 #1은 상환 완료, 외상 #2는 보증인 대납 완료. 위 6개 `paymentRef`는 모두 사용된 것으로 표시된다. 브리프의 기대값과 같다.
 
 ## 데모 시나리오
 
