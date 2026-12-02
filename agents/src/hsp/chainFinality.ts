@@ -48,6 +48,27 @@ export function finalityFallbackConfig(): { gateway: boolean; onchain: boolean }
   return { gateway: parts.includes("gateway"), onchain: parts.includes("onchain") };
 }
 
+/** Reads how much of the payment token an address holds on the payment chain */
+export type TokenBalanceFn = (q: { token: string; chainId: number; owner: string }) => Promise<bigint>;
+
+/**
+ * Balance reader over the payment chain's RPC. Used before signing: the HSP guide requires the payer wallet
+ * to hold at least token_total_raw of the exact token contract, and nothing is signed otherwise.
+ */
+export function rpcTokenBalance(): TokenBalanceFn {
+  return async ({ token, chainId, owner }) => {
+    const client = createPublicClient({ transport: http(paymentRpcUrl(chainId)) });
+    const read = () => client.readContract({ address: token as Address, abi: erc20Abi, functionName: "balanceOf", args: [owner as Address] });
+    try {
+      return await read();
+    } catch {
+      // A read changes nothing, so one more try after a short pause is safe. A second failure stops the payment before signing.
+      await new Promise((r) => setTimeout(r, 1_500));
+      return read();
+    }
+  };
+}
+
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export function rpcChainVerifier(rpcUrl: string): ChainVerifier {

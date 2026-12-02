@@ -12,6 +12,7 @@ import { get, post, serve, type Served } from "./http.js";
 import { ZERO_ADDRESS, sameAddr, termsFromWire, type Ledger, type TermsWire } from "./ledger.js";
 import type { LogFn } from "./log.js";
 import { formatUsdc, reviveDecision } from "./policy.js";
+import { receiptOf } from "./proofs.js";
 import {
   short,
   type CreditResponse,
@@ -64,6 +65,11 @@ export class BuyerAgent {
   readonly actor: string;
   private server?: Served;
   private background = new Set<Promise<unknown>>();
+  /**
+   * Receipts of this agent's finalized HSP payments: the text "hsp:<mode>:<flow_id>" whose hash is the paymentRef on
+   * the ledger. A seller that checks payment proofs asks HSP about each one (proofs.ts).
+   */
+  private receipts = new Set<string>();
   url = "";
 
   constructor(
@@ -78,6 +84,15 @@ export class BuyerAgent {
 
   get address(): Address {
     return this.cfg.account.address;
+  }
+
+  /** Receipts kept from earlier runs (the agent's memory does not outlive the process) */
+  addReceipts(receipts: Iterable<string>): void {
+    for (const r of receipts) this.receipts.add(r);
+  }
+
+  heldReceipts(): string[] {
+    return [...this.receipts];
   }
 
   async discover(url: string): Promise<SellerRef> {
@@ -99,6 +114,7 @@ export class BuyerAgent {
       buyer: this.address,
       productId,
       guarantor: guarantor?.address,
+      receipts: this.heldReceipts(),
     });
     quote.decision = reviveDecision(quote.decision);
     this.log(this.actor, "buyer.offer_received", `Answer from the ${seller.info.name} seller: ${quote.explanation.message}`, {
@@ -143,6 +159,7 @@ export class BuyerAgent {
       terms: quote.terms,
       buyerSig,
       guarantorSig,
+      receipts: this.heldReceipts(),
     });
     this.log(this.actor, "buyer.credit_opened", `IOU #${credit.iouId} opened. Product received: ${credit.delivery.title}`, {
       iou_id: credit.iouId,
@@ -202,6 +219,7 @@ export class BuyerAgent {
           amountRaw: amount,
           maxFeeRaw: DEFAULT_MAX_FEE_RAW,
           expiresAt: order.expiresAt,
+          expectedMerchantName: seller.info.merchantName,
           approve: this.approve,
           log: this.log,
           actor: this.actor,
@@ -243,6 +261,8 @@ export class BuyerAgent {
         continue;
       }
       if (res.done) {
+        // The payment is finalized and on the ledger. Its receipt is kept to prove this payment to other sellers.
+        this.receipts.add(receiptOf(this.hsp.mode, p.flowId));
         this.log(
           this.actor,
           "buyer.pay_done",
@@ -340,6 +360,7 @@ export class BuyerAgent {
     this.server = await serve(
       {
         "GET /info": async () => ({ name: this.cfg.name, address: this.address }),
+        "GET /receipts": async () => ({ address: this.address, receipts: this.heldReceipts() }),
         "POST /guarantee-request": (b) => this.handleGuaranteeRequest(b),
         "POST /claim": (b) => this.handleClaim(b),
       },

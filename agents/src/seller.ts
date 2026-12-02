@@ -16,6 +16,7 @@ import {
   WaitTimeout,
   createOrder,
   gatewayPaymentFetcher,
+  resultReport,
   verifySettlement,
   waitFinalized,
   type ChainVerifier,
@@ -26,11 +27,12 @@ import {
   type Order,
   type WaitState,
 } from "./hsp/index.js";
-import { post, serve, type Served } from "./http.js";
-import { IOU_STATUS_LABEL, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type TermsWire } from "./ledger.js";
+import { get, post, serve, type Served } from "./http.js";
+import { IOU_STATUS_LABEL, ZERO_ADDRESS, sameAddr, termsFromWire, termsToWire, type Ledger, type LedgerWriter, type PaymentRecord, type TermsWire } from "./ledger.js";
 import { explain, type Explanation } from "./llm.js";
 import type { LogFn } from "./log.js";
-import { GUARANTEED_TERM_DAYS, assess, formatUsdc, type Applicant, type Decision, type SellerPolicy } from "./policy.js";
+import { GUARANTEED_TERM_DAYS, assess, computeScore, formatUsdc, type Applicant, type Decision, type SellerPolicy, type Stats } from "./policy.js";
+import { ProofVerifier, guaranteedRepayments, provenStats, type GuaranteeInput, type PairInput, type PaymentLookup } from "./proofs.js";
 
 export interface Product {
   id: string;
@@ -60,7 +62,31 @@ export interface SellerConfig {
     /** For tests: swaps in a different gateway fetch function */
     gatewayFetcher?: GatewayPaymentFetcher;
   };
+  /**
+   * Payment proofs (proofs.ts). When given, a payment record written by another trusted creditor counts toward the
+   * bonus and the credit limit only after it is checked against HSP's own record of that payment.
+   * When not given, the contract's stats are used as they are.
+   */
+  proofs?: { lookup: PaymentLookup };
 }
+
+/** What the proof checks did to one applicant's stats */
+export interface ProofSummary {
+  /** Stats and score the assessment uses */
+  stats: Stats;
+  score: number;
+  /** The contract's own values, before any record was left out */
+  contractStats: Stats;
+  contractScore: number;
+  /** Records by other trusted creditors: how many there are and how many passed */
+  checked: number;
+  verified: number;
+  excluded: Array<{ creditor: Address; kind: string; amount_raw: bigint; payment_ref: Hex; tx: Hex; reason: string }>;
+  /** Set when the ledger's events could not be read. Then no record of another creditor counts */
+  unavailable?: string;
+}
+
+type Assessed = Applicant & { proofs?: ProofSummary };
 
 export type OrderKind = "prepaid" | "repayment" | "guarantor_payment";
 
@@ -155,6 +181,7 @@ export class SellerAgent {
   readonly writer: LedgerWriter;
   private orders = new Map<string, OrderRecord>();
   private server?: Served;
+  private verifier?: ProofVerifier;
   url = "";
 
   constructor(
@@ -165,6 +192,7 @@ export class SellerAgent {
   ) {
     this.actor = `Seller:${cfg.policy.name}`;
     this.writer = ledger.as(cfg.account);
+    if (cfg.proofs) this.verifier = new ProofVerifier(hsp.mode, cfg.proofs.lookup);
   }
 
   get address(): Address {
@@ -200,13 +228,73 @@ export class SellerAgent {
     };
   }
 
-  /** Reads the applicant's stats and seller-view score from the ledger */
-  private async applicant(agent: Address): Promise<Applicant> {
+  /**
+   * Reads the applicant's stats and seller-view score from the ledger. With payment proofs on, records by other
+   * trusted creditors count only after they are checked against HSP, and the score is computed from what is left.
+   */
+  private async applicant(agent: Address): Promise<Assessed> {
     const [stats, score] = await Promise.all([
       this.ledger.statsOf(agent, this.cfg.trusted),
       this.ledger.scoreOf(agent, this.cfg.trusted),
     ]);
-    return { stats, score };
+    if (!this.verifier) return { stats, score };
+    const proofs = await this.prove(agent, stats, score);
+    return { stats: proofs.stats, score: proofs.score, proofs };
+  }
+
+  /** Asks an agent's inbox for the receipts it holds, when the inbox is known. A receipt is only the text behind a paymentRef */
+  private async collectReceipts(agent: Address): Promise<void> {
+    const inbox = this.cfg.directory?.[agent.toLowerCase()];
+    if (!inbox || !this.verifier) return;
+    try {
+      this.verifier.addReceipts((await get<{ receipts?: unknown[] }>(`${inbox}/receipts`)).receipts);
+    } catch {
+      /* Without receipts the records simply stay unproven */
+    }
+  }
+
+  private async prove(agent: Address, contractStats: Stats, contractScore: number): Promise<ProofSummary> {
+    const verifier = this.verifier!;
+    const others = this.cfg.trusted.filter((c, i, all) => !sameAddr(c, this.address) && all.findIndex((x) => sameAddr(x, c)) === i);
+    await this.collectReceipts(agent);
+
+    let records: PaymentRecord[] = [];
+    let unavailable: string | undefined;
+    try {
+      records = await this.ledger.paymentRecords();
+    } catch (e) {
+      // Fail closed: when the records cannot be read, nothing written by another creditor is counted
+      unavailable = (e as Error).message.split("\n")[0];
+    }
+
+    const pairs: PairInput[] = [];
+    const excluded: ProofSummary["excluded"] = [];
+    let checked = 0;
+    let verified = 0;
+    for (const creditor of others) {
+      const pair = await this.ledger.statsOf(agent, [creditor]);
+      if (pair.paidCount === 0) continue;
+      const checks = [];
+      for (const r of records.filter((x) => sameAddr(x.buyer, agent) && sameAddr(x.creditor, creditor))) {
+        const c = await verifier.check(r);
+        checks.push(c);
+        checked++;
+        if (c.ok) verified++;
+        else excluded.push({ creditor, kind: r.kind, amount_raw: r.amountRaw, payment_ref: r.paymentRef, tx: r.tx, reason: c.reason ?? "not verified" });
+      }
+      pairs.push({ creditor, contract: pair, checks });
+    }
+
+    // Guarantee successes: the borrower's on-time repayment has to be proven too. The borrower holds that receipt.
+    const guarantees: GuaranteeInput[] = [];
+    for (const r of guaranteedRepayments(records, agent, this.cfg.trusted)) {
+      const own = sameAddr(r.creditor, this.address);
+      if (!own) await this.collectReceipts(r.buyer);
+      guarantees.push({ record: r, proven: own || (await verifier.check(r)).ok });
+    }
+
+    const stats = provenStats(contractStats, pairs, guarantees);
+    return { stats, score: computeScore(stats), contractStats, contractScore, checked, verified, excluded, unavailable };
   }
 
   /** Assessment. Every decision is made by policy.ts (code). */
@@ -217,14 +305,48 @@ export class SellerAgent {
     return { decision, buyerApp, guarantorApp };
   }
 
+  /** Logs what the proof checks did, when there was something to check or something was left out */
+  private logProofs(who: string, agent: Address, p: ProofSummary | undefined): void {
+    if (!p) return;
+    const changed = p.score !== p.contractScore || p.stats.paidTotal !== p.contractStats.paidTotal || p.stats.guaranteeSuccess !== p.contractStats.guaranteeSuccess;
+    if (p.checked === 0 && !changed && !p.unavailable) return;
+    const left = p.excluded.length;
+    const text =
+      `Payment proofs for ${who} ${short(agent)}: ${p.verified} of ${p.checked} record${p.checked === 1 ? "" : "s"} by other trusted creditors verified against HSP` +
+      (left ? `; ${left} left out of the bonus and the credit limit (${p.excluded[0]!.reason}${left > 1 ? ", …" : ""})` : "") +
+      (p.unavailable ? `; the ledger's records could not be read (${p.unavailable}), so none of them counts` : "") +
+      (changed
+        ? `. Score ${p.contractScore} → ${p.score}, total paid ${formatUsdc(p.contractStats.paidTotal)} → ${formatUsdc(p.stats.paidTotal)} USDC` +
+          (p.stats.guaranteeSuccess !== p.contractStats.guaranteeSuccess ? `, guarantee successes ${p.contractStats.guaranteeSuccess} → ${p.stats.guaranteeSuccess}` : "")
+        : "");
+    this.log(this.actor, "seller.proofs", text, {
+      agent,
+      role: who,
+      hsp: this.hsp.mode,
+      checked: p.checked,
+      verified: p.verified,
+      excluded: p.excluded,
+      unavailable: p.unavailable ?? null,
+      score_contract: p.contractScore,
+      score_used: p.score,
+      paid_total_contract: p.contractStats.paidTotal,
+      paid_total_used: p.stats.paidTotal,
+      guarantee_success_contract: p.contractStats.guaranteeSuccess,
+      guarantee_success_used: p.stats.guaranteeSuccess,
+    });
+  }
+
   // ---------------------------------------------------------------- Pay-later requests
 
-  async quote(req: { buyer: string; productId: string; guarantor?: string }): Promise<QuoteResponse> {
+  async quote(req: { buyer: string; productId: string; guarantor?: string; receipts?: string[] }): Promise<QuoteResponse> {
     const product = this.product(req.productId);
     const buyer = req.buyer as Address;
     const guarantor = req.guarantor ? (req.guarantor as Address) : undefined;
+    this.verifier?.addReceipts(req.receipts);
     const { decision, buyerApp, guarantorApp } = await this.judge(buyer, product.priceRaw, guarantor);
     const scoreAll = await this.ledger.scoreAll(buyer);
+    this.logProofs("buyer", buyer, buyerApp.proofs);
+    if (guarantor) this.logProofs("guarantor", guarantor, guarantorApp?.proofs);
 
     this.log(
       this.actor,
@@ -237,6 +359,8 @@ export class SellerAgent {
         price_raw: product.priceRaw,
         score_seller_view: buyerApp.score,
         score_all_records: scoreAll,
+        // The contract's seller-view score, before payment proofs. Equal to score_seller_view when every record was proven
+        score_seller_view_contract: buyerApp.proofs?.contractScore ?? buyerApp.score,
         stats: buyerApp.stats,
         guarantor: guarantor ?? null,
         guarantor_score: guarantorApp?.score ?? null,
@@ -278,9 +402,10 @@ export class SellerAgent {
   }
 
   /** Takes the signed terms, opens the IOU and delivers the product first. Assesses again here (the earlier quote is not trusted). */
-  async openCredit(req: { productId: string; terms: TermsWire; buyerSig: string; guarantorSig?: string }): Promise<CreditResponse> {
+  async openCredit(req: { productId: string; terms: TermsWire; buyerSig: string; guarantorSig?: string; receipts?: string[] }): Promise<CreditResponse> {
     const product = this.product(req.productId);
     const terms = termsFromWire(req.terms);
+    this.verifier?.addReceipts(req.receipts);
     if (!sameAddr(terms.creditor, this.address)) throw new Error("These terms are not made out to this seller.");
     if (terms.amount !== product.priceRaw) throw new Error("The amount in the terms differs from the product price.");
 
@@ -436,10 +561,11 @@ export class SellerAgent {
         });
       }
       if (e instanceof PaymentFailed) {
-        this.log(this.actor, "hsp.payment_failed", `[HSP ${this.hsp.mode}] Payment failed (${e.status}). Not recorded on the ledger`, {
+        this.log(this.actor, "hsp.payment_failed", `[HSP ${this.hsp.mode}] Payment failed (${e.status}${e.reason ? `: ${e.reason}` : ""}). Not recorded on the ledger`, {
           hsp: this.hsp.mode,
           flow_id: order.flowId,
           status: e.status,
+          status_reason: e.reason ?? null,
         });
       }
       throw e;
@@ -457,6 +583,23 @@ export class SellerAgent {
     };
     const confirmed = how[fin.finalitySource]!;
     const tag = `[HSP ${this.hsp.mode}]`;
+
+    // The HSP guide's result report: actual values only, status and team attribution reported separately.
+    const report = resultReport({
+      status: fin.finalitySource === "hsp" ? fin.status : `${fin.status} (source: ${fin.finalitySource}; query_payment last reported ${fin.mcp?.lastStatus})`,
+      merchantName: this.cfg.merchantName,
+      response: fin.response,
+      // HSP's recorded pay amount in raw token units. It equals the amount the payer authorized (token_total_raw).
+      tokenTotalRaw: settled.paidRaw,
+    });
+    this.log(
+      this.actor,
+      "hsp.result",
+      `${tag} HSP result: ${report["Payment status"]}; team ${report["Hackathon team"]} (attribution verified: ${report["Team attribution verified"]}); ` +
+        `network ${report.Network}; transaction ${report["Transaction hash"]}`,
+      { hsp: this.hsp.mode, flow_id: order.flowId, payment_request_id: order.paymentRequestId, report },
+    );
+
     let txHash: Hex;
     let delivery: Delivery | undefined;
     const base = {
@@ -470,6 +613,8 @@ export class SellerAgent {
       payment_tx: settled.txHash ?? null,
       network: order.network,
       finality_source: fin.finalitySource,
+      merchant_name: this.cfg.merchantName,
+      attribution_verified: settled.attributionVerified ?? null,
       last_query_payment_status: fin.mcp?.lastStatus ?? fin.status,
       query_payment_error: fin.mcp?.error ?? null,
     };

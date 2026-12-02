@@ -19,7 +19,9 @@ import {
   buildArgs,
   checkTypedData,
   createOrder,
+  formatResultReport,
   payOrder,
+  resultReport,
   selectPayToken,
   waitFinalized,
 } from "../agents/src/hsp/index.js";
@@ -60,8 +62,15 @@ try {
     Action: pay ? "proceeds to a real payment" : "up to order creation and payment preparation (no signing or submission)",
   };
   if (pay) {
-    // A run that moves money is confirmed by a human in the terminal
-    if (!(await approve("Confirm HSP merchant name and addresses", values))) throw new Error("The human did not confirm. Stopping.");
+    // A run that moves money is confirmed by a human in the terminal. The HSP guide asks for one item at a time.
+    const items: Array<[string, Record<string, string>]> = [
+      ["Confirm the HSP team name, merchant_name", { "Merchant name (merchant_name)": merchantName }],
+      ["Confirm the recipient address, pay_to", { "Pay-to address (Conservative seller)": seller.address }],
+      ["Confirm the payer address", { "Payer address (buyer A)": buyer.address, Amount: values.Amount }],
+    ];
+    for (const [title, details] of items) {
+      if (!(await approve(title, details))) throw new Error(`The human did not confirm (${title}). Stopping.`);
+    }
   } else {
     // A run without signing or submission only shows the values it uses. The merchant name is TEAM_NAME from .env.
     console.log("\nCheck without signing (no money moves):");
@@ -109,6 +118,7 @@ try {
       expectedPayTo: seller.address,
       amountRaw,
       maxFeeRaw: DEFAULT_MAX_FEE_RAW,
+      expectedMerchantName: merchantName,
       approve,
       log,
       actor: "probe",
@@ -134,6 +144,11 @@ try {
     console.log(`\n--- Time to finality`);
     for (const t of timeline) console.log(`  ${t.status.padEnd(20)} ${t.seconds} s after submission`);
     console.log(`\n${record.seconds_submit_to_finalized} s from submission to payment-finalized. DAY_LENGTH_SECONDS is chosen from this value.`);
+
+    // The result report from the HSP guide, from values actually returned or retained
+    const report = resultReport({ status: fin.status, merchantName, response: fin.response, tokenTotalRaw: paid.totalRaw });
+    record.result_report = report;
+    console.log(`\n${formatResultReport(report)}`);
   }
 } catch (e) {
   record.error = (e as Error).message;

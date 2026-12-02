@@ -17,7 +17,9 @@ import type { Address, LocalAccount } from "viem";
 import { makeApprover, type ApproveFn } from "../../agents/src/approve.js";
 import { BuyerAgent, type SellerRef } from "../../agents/src/buyer.js";
 import {
+  DEFAULT_HSP_GATEWAY_URL,
   createHspClient,
+  gatewayPaymentFetcher,
   finalityFallbackConfig,
   paymentRpcUrl,
   rpcChainVerifier,
@@ -32,6 +34,7 @@ import { llmEnabled } from "../../agents/src/llm.js";
 import { banner, log, setLogSink } from "../../agents/src/log.js";
 import { AGGRESSIVE, CONSERVATIVE, USDC, formatUsdc, type Decision } from "../../agents/src/policy.js";
 import { STATE_FILE, loadWallets } from "../../agents/src/wallets.js";
+import { receiptsFromLogs } from "./receipts.js";
 import { SellerAgent, short, type Product, type QuoteResponse } from "../../agents/src/seller.js";
 
 export const BASIC = 2n * USDC;
@@ -74,7 +77,13 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     anvilProc = started.proc;
   }
 
-  const hsp = await createHspClient();
+  // On a chain that outlives this process, the mock keeps its submitted payments in a file, as a real server would
+  // still know them: a scene run on its own can then look up the payments of an earlier run (payment proofs).
+  mkdirSync("runs", { recursive: true });
+  const hsp =
+    (process.env.HSP_MODE ?? "mock") === "mock" && !ephemeral
+      ? new MockHspClient({ stateFile: path.join("runs", "mock-hsp-flows.jsonl") })
+      : await createHspClient();
   const hspLabel = hsp.mode === "live" ? "live" : "mock";
 
   // ------------------------------------------------------------ log file
@@ -146,6 +155,13 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
     approve,
     log,
   );
+  // Receipts of earlier runs. An agent's memory does not outlive its process; the run logs do.
+  // A chain started for this run alone has no earlier records, and a receipt of the other HSP mode never counts.
+  if (!ephemeral) {
+    const kept = receiptsFromLogs().filter((r) => r.startsWith(`hsp:${hsp.mode}:`));
+    A.addReceipts(kept);
+    B.addReceipts(kept);
+  }
   await A.listen();
   await B.listen();
   const directory = { [aAcct.address.toLowerCase()]: A.url, [bAcct.address.toLowerCase()]: B.url };
@@ -174,7 +190,15 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
       },
     };
   }
-  const sellerBase = { trusted, products: PRODUCTS, merchantName, directory, finalityFallback };
+  // Payment proofs (on by default): a record written by another trusted creditor counts only after HSP's own record
+  // of that payment confirms it. PAYMENT_PROOFS=off turns the check off and uses the contract's stats as they are.
+  const proofs =
+    process.env.PAYMENT_PROOFS === "off"
+      ? undefined
+      : hsp instanceof MockHspClient
+        ? { lookup: async (flowId: string) => hsp.gatewayRecord(flowId) }
+        : { lookup: gatewayPaymentFetcher(process.env.HSP_GATEWAY_URL?.trim() || DEFAULT_HSP_GATEWAY_URL) };
+  const sellerBase = { trusted, products: PRODUCTS, merchantName, directory, finalityFallback, proofs };
   const conservative = new SellerAgent({ ...sellerBase, policy: CONSERVATIVE, account: consAcct }, ledger, hsp, log);
   const aggressive = new SellerAgent({ ...sellerBase, policy: AGGRESSIVE, account: aggrAcct }, ledger, hsp, log);
 
@@ -185,7 +209,8 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
               finalityFallback
                 ? `query_payment; on a query error, ${[fbCfg.gateway && "the HSP gateway's payment status", fbCfg.onchain && "a direct on-chain check"].filter(Boolean).join(" + ")} (fallback on)`
                 : "only payment-finalized from query_payment is accepted"
-            }` : ""),
+            }` : "") +
+      `\nPayment proofs: ${proofs ? "on (records by other trusted creditors count only after HSP confirms the payment)" : "off (PAYMENT_PROOFS=off)"}`,
   );
   if (hsp.mode === "mock" && process.env.LOG_QUIET !== "1") {
     console.log("  ※ HSP is running in mock mode. No real payment takes place. Ledger records are really written to the chain above.");
@@ -207,15 +232,22 @@ export async function createWorld(opts: { name?: string; fresh?: boolean } = {})
   }
 
   if (hsp.mode === "live") {
-    // HSP requires the merchant name, pay-to addresses and payer addresses to be values a human has confirmed. Confirmed once per run.
-    const confirmed = await approve("Confirm HSP merchant name and addresses (applies to this whole run)", {
-      "Merchant name (merchant_name)": merchantName,
-      "Pay-to address: Conservative seller": consAcct.address,
-      "Pay-to address: Aggressive seller": aggrAcct.address,
-      "Payer address: buyer A": aAcct.address,
-      "Payer address: buyer B": bAcct.address,
-    });
-    if (!confirmed) throw new Error("A human did not confirm the merchant name and addresses. Stopping.");
+    // HSP requires the merchant name, pay-to addresses and payer addresses to be values a human has confirmed.
+    // The HSP guide asks for them one item at a time, each answered before the next. Confirmed once per run.
+    const items: Array<[string, Record<string, string>]> = [
+      ["Confirm the HSP team name, merchant_name (applies to this whole run)", { "Merchant name (merchant_name)": merchantName }],
+      [
+        "Confirm the recipient addresses, pay_to (applies to this whole run)",
+        { "Pay-to address: Conservative seller": consAcct.address, "Pay-to address: Aggressive seller": aggrAcct.address },
+      ],
+      [
+        "Confirm the payer addresses (applies to this whole run)",
+        { "Payer address: buyer A": aAcct.address, "Payer address: buyer B": bAcct.address },
+      ],
+    ];
+    for (const [title, details] of items) {
+      if (!(await approve(title, details))) throw new Error(`A human did not confirm (${title}). Stopping.`);
+    }
   }
 
   await conservative.listen();

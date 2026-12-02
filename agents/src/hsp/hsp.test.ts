@@ -1,9 +1,27 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { HSP_ERR_QUOTE_EXPIRED, HSP_TOOLS, HspError, buildArgs, selectPayToken } from "./client.js";
+import { HSP_ERR_QUOTE_EXPIRED, HSP_TOOLS, HspError, KNOWN_STATUSES, PAYMENT_STATUS_ORDER, buildArgs, selectPayToken } from "./client.js";
 import type { ChainCheck, ChainVerifier } from "./chainFinality.js";
-import { HspQueryUnavailable, OrderStale, PaymentFailed, WaitTimeout, checkTypedData, createOrder, payOrder, paymentRefOf, usdString, verifySettlement, waitFinalized } from "./flow.js";
+import {
+  HspQueryUnavailable,
+  InsufficientBalance,
+  OrderStale,
+  PaymentFailed,
+  WaitTimeout,
+  checkTypedData,
+  createOrder,
+  formatResultReport,
+  payOrder,
+  paymentRefOf,
+  readOrderInfo,
+  resultReport,
+  usdString,
+  verifySettlement,
+  waitFinalized,
+} from "./flow.js";
 import { MockHspClient, parseUsd } from "./mock.js";
 
 const noLog = () => {};
@@ -576,6 +594,235 @@ describe("when the order expiry passes mid-payment and the query returns payment
     // With plenty of time left, the payment goes through as usual
     await payOrder(hsp, { ...pay, flowId: order.flowId, expiresAt: order.expiresAt });
     expect((await waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 5, actor: "s", log: noLog })).status).toBe("payment-finalized");
+  });
+});
+
+describe("statuses and checks from the HSP Agentic Payment guide (revision 2026-10-30)", () => {
+  const seller = privateKeyToAccount(generatePrivateKey());
+  const buyer = privateKeyToAccount(generatePrivateKey());
+  const pay = { account: buyer, expectedPayTo: seller.address, amountRaw: 2n * USDC, maxFeeRaw: 0n, approve: yes, log: noLog, actor: "b" };
+
+  async function submitted(opts: ConstructorParameters<typeof MockHspClient>[0] = {}) {
+    const hsp = new MockHspClient({ stepMs: 15, ...opts });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    await payOrder(hsp, { ...pay, flowId: order.flowId });
+    return { hsp, order };
+  }
+  /** Makes query_payment report a scripted sequence of statuses (the last one repeats). Everything else is the mock's own response */
+  function script(hsp: MockHspClient, statuses: string[], payment: Record<string, unknown> = {}) {
+    const real = hsp.call.bind(hsp);
+    let i = 0;
+    hsp.call = async (tool, args) => {
+      const res = await real(tool, args);
+      if (tool !== "query_payment") return res;
+      const status = statuses[Math.min(i++, statuses.length - 1)]!;
+      return { ...res, status, payment: { status, ...payment } };
+    };
+  }
+  type Logged = { event: string; human: string; data: any };
+  const recorder = () => {
+    const logged: Logged[] = [];
+    return { logged, log: (_a: string, event: string, human: string, data?: any) => void logged.push({ event, human, data }) };
+  };
+
+  it("lists the guide's statuses, with payment-processing among the ones still in progress", () => {
+    expect([...PAYMENT_STATUS_ORDER]).toEqual(["payment-submitted", "payment-verified", "payment-processing", "payment-included", "payment-safe", "payment-finalized"]);
+    for (const s of ["payment-timeout", "payment-failed", "payment-required"]) expect(KNOWN_STATUSES.has(s)).toBe(true);
+  });
+
+  it("payment-timeout is recoverable: the same payment keeps being queried until it is finalized", async () => {
+    const { hsp, order } = await submitted();
+    script(hsp, ["payment-submitted", "payment-timeout", "payment-timeout", "payment-processing", "payment-included", "payment-safe", "payment-finalized"]);
+    const { logged, log } = recorder();
+    const fin = await waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 2, actor: "s", log });
+    expect(fin.status).toBe("payment-finalized");
+    expect(fin.finalitySource).toBe("hsp");
+    const timeouts = logged.filter((l) => l.event === "hsp.payment_timeout");
+    expect(timeouts.length).toBe(1); // reported once, not once per query
+    expect(timeouts[0]!.human).toMatch(/remains recoverable/);
+    expect(timeouts[0]!.human).toMatch(/no new order is created/);
+    expect(logged.map((l) => l.event)).not.toContain("hsp.unrecognized_status");
+  });
+
+  it("payment-timeout in the gateway payment record is also not a failure (fallback)", async () => {
+    const { hsp, order } = await submitted({ invalidAfterSafe: true });
+    let n = 0;
+    const gateway = async (flowId: string) => ({ ...hsp.gatewayRecord(flowId), ...(++n < 3 ? { status: "payment-timeout" } : {}) });
+    const { logged, log } = recorder();
+    const fin = await waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 5, actor: "s", log, paymentRequestId: order.paymentRequestId, fallback: { gateway } });
+    expect(fin.finalitySource).toBe("hsp-gateway");
+    expect(n).toBeGreaterThanOrEqual(3);
+    expect(logged.filter((l) => l.event === "hsp.payment_timeout").length).toBe(1);
+  });
+
+  it("a status outside the guide is shown as returned: neither failure nor success is inferred from its name", async () => {
+    const { hsp, order } = await submitted();
+    // Names that look like failures. The guide lists only payment-failed as failed.
+    script(hsp, ["payment-expired", "payment-cancelled", "payment-expired", "payment-finalized"]);
+    const { logged, log } = recorder();
+    const fin = await waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 2, actor: "s", log });
+    expect(fin.status).toBe("payment-finalized");
+    const unknown = logged.filter((l) => l.event === "hsp.unrecognized_status");
+    expect(unknown.map((l) => l.data.unrecognized_status)).toEqual(["payment-expired", "payment-cancelled"]); // each once
+    expect(unknown[0]!.human).toMatch(/neither success nor failure is assumed/);
+
+    // A status that never becomes final is not reported as finalized either: the wait ends as "not finalized yet"
+    const b = await submitted();
+    script(b.hsp, ["payment-done"]);
+    await expect(waitFinalized(b.hsp, { flowId: b.order.flowId, merchantName: "team", intervalMs: 2, timeoutMs: 30, actor: "s", log: noLog })).rejects.toBeInstanceOf(WaitTimeout);
+  });
+
+  it("payment-failed stops the wait and carries payment.status_reason", async () => {
+    const { hsp, order } = await submitted();
+    script(hsp, ["payment-submitted", "payment-failed"], { status_reason: "Insufficient token balance" });
+    const wait = waitFinalized(hsp, { flowId: order.flowId, merchantName: "team", intervalMs: 2, actor: "s", log: noLog });
+    await expect(wait).rejects.toBeInstanceOf(PaymentFailed);
+    await expect(wait).rejects.toMatchObject({ status: "payment-failed", reason: "Insufficient token balance" });
+    await expect(wait).rejects.toThrow(/Insufficient token balance/);
+  });
+
+  it("reports Pending confirmation once, with both identifiers, and keeps the payment (no failure)", async () => {
+    const { hsp, order } = await submitted();
+    script(hsp, ["payment-submitted"]);
+    const { logged, log } = recorder();
+    const state = { last: "" };
+    const base = { flowId: order.flowId, paymentRequestId: order.paymentRequestId, merchantName: "team", intervalMs: 3, timeoutMs: 40, pendingAfterMs: 10, actor: "s", log, state };
+    await expect(waitFinalized(hsp, base)).rejects.toBeInstanceOf(WaitTimeout); // not finalized yet, not a failure
+    await expect(waitFinalized(hsp, base)).rejects.toBeInstanceOf(WaitTimeout); // the wait is resumed with the same state
+    const pending = logged.filter((l) => l.event === "hsp.pending_confirmation");
+    expect(pending.length).toBe(1);
+    expect(pending[0]!.human).toMatch(/Pending confirmation/);
+    expect(pending[0]!.human).toContain(order.flowId);
+    expect(pending[0]!.human).toContain(order.paymentRequestId);
+    expect(pending[0]!.data).toMatchObject({ flow_id: order.flowId, payment_request_id: order.paymentRequestId, last_status: "payment-submitted" });
+
+    // Once payment-safe has been reached, the payment is not reported as pending
+    const b = await submitted();
+    script(b.hsp, ["payment-safe"]);
+    const r = recorder();
+    await expect(waitFinalized(b.hsp, { ...base, flowId: b.order.flowId, state: { last: "" }, log: r.log })).rejects.toBeInstanceOf(WaitTimeout);
+    expect(r.logged.map((l) => l.event)).not.toContain("hsp.pending_confirmation");
+  });
+
+  it("does not sign when the payer wallet holds less than token_total_raw", async () => {
+    const hsp = new MockHspClient({ stepMs: 15, feeRaw: 1_000n });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    const asked: any[] = [];
+    const holds = (raw: bigint) => async (q: any) => (asked.push(q), raw);
+    const events: string[] = [];
+    const base = { ...pay, flowId: order.flowId, maxFeeRaw: 1_000n, log: (_a: string, e: string) => void events.push(e) };
+
+    // Enough for the order amount, but not for the total with the fee
+    const short = payOrder(hsp, { ...base, tokenBalance: holds(2n * USDC) });
+    await expect(short).rejects.toBeInstanceOf(InsufficientBalance);
+    await expect(short).rejects.toThrow(/A human must fund the wallet/);
+    expect(asked[0]).toMatchObject({ owner: buyer.address, token: order.token, chainId: order.chainId });
+    expect(events).toContain("hsp.balance_check");
+    expect(events).not.toContain("hsp.sign");
+    expect(await hsp.verifySignature(order.flowId)).toBe(false);
+
+    // With exactly the total, the payment goes through
+    await payOrder(hsp, { ...base, tokenBalance: holds(2n * USDC + 1_000n) });
+    expect(await hsp.verifySignature(order.flowId)).toBe(true);
+  });
+
+  it("shows the team name, the network-fee treatment and the balance at approval, and does not sign under another team's name", async () => {
+    const hsp = new MockHspClient({ stepMs: 15 });
+    const order = await createOrder(hsp, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    const other = payOrder(hsp, { ...pay, flowId: order.flowId, expectedMerchantName: "other-team" });
+    await expect(other).rejects.toThrow(/under team "team", not "other-team"/);
+    expect(await hsp.verifySignature(order.flowId)).toBe(false);
+
+    const shown: Array<Record<string, string>> = [];
+    await payOrder(hsp, {
+      ...pay,
+      flowId: order.flowId,
+      expectedMerchantName: "team",
+      tokenBalance: async () => 5n * USDC,
+      approve: async (_title, details) => (shown.push(details), true),
+    });
+    expect(shown.length).toBe(2); // before signing and again before submission
+    for (const d of shown) {
+      expect(d["Team (merchant_name)"]).toBe("team");
+      expect(d["Pay-to address"]).toBe(seller.address);
+      expect(d["Payer address"]).toBe(buyer.address);
+      expect(d.token_total_raw).toMatch(/^2000000 /);
+      expect(d["Network fee"]).toMatch(/gas_fee_advanced: false/);
+      expect(d["Payer balance"]).toMatch(/covers the total/);
+    }
+  });
+
+  it("takes the network-fee treatment from the order's gas_fee_advanced field (shape of a real get_order response)", async () => {
+    const hsp = new MockHspClient();
+    const answer = (res: Record<string, unknown> | Error) => {
+      hsp.call = async () => {
+        if (res instanceof Error) throw res;
+        return res;
+      };
+    };
+    // Field names and nesting copied from a real server response on 2026-12-01
+    answer({ merchant_name: "OpenTab", status: "payment-required", gas_fee_configs: [{ gas_fee_advanced: false, network: "sepolia" }] });
+    expect(await readOrderInfo(hsp, "f", "sepolia", noLog, "b")).toEqual({ merchantName: "OpenTab", gasFeeAdvanced: false });
+    answer({ merchant_name: "OpenTab", gas_fee_configs: [{ gas_fee_advanced: false, network: "other" }, { gas_fee_advanced: true, network: "sepolia" }] });
+    expect((await readOrderInfo(hsp, "f", "sepolia", noLog, "b")).gasFeeAdvanced).toBe(true);
+    // Not stated for this network, or the lookup fails: reported as unavailable, never guessed
+    answer({ merchant_name: "OpenTab", gas_fee_configs: [{ gas_fee_advanced: true, network: "a" }, { gas_fee_advanced: false, network: "b" }] });
+    expect((await readOrderInfo(hsp, "f", "sepolia", noLog, "b")).gasFeeAdvanced).toBeUndefined();
+    const events: string[] = [];
+    answer(new HspError("gateway code 30001: payment invalid", "get_order", 30001));
+    expect(await readOrderInfo(hsp, "f", "sepolia", (_a, e) => void events.push(e), "b")).toEqual({});
+    expect(events).toEqual(["hsp.get_order.error"]);
+  });
+
+  it("builds the guide's result report from returned values only", () => {
+    const response = {
+      attribution_verified: true,
+      status: "payment-finalized",
+      payment: { network: "sepolia", to_pay_address: seller.address, payer_address: buyer.address, tx_signature: "0xabc" },
+    };
+    const report = resultReport({ status: "payment-finalized", merchantName: "OpenTab", response, tokenTotalRaw: 2_000_401n });
+    expect(report).toEqual({
+      "Payment status": "payment-finalized",
+      "Hackathon team": "OpenTab",
+      "Team attribution verified": "true",
+      Network: "sepolia",
+      "Raw authorization amount (raw units)": "2000401",
+      "Recipient address": seller.address,
+      "Payer address": buyer.address,
+      "Transaction hash": "0xabc",
+    });
+    expect(formatResultReport(report).split("\n")[0]).toBe("HSP Agentic Payment — QA Result");
+
+    // Nothing is filled in for a value that was not returned. Attribution is never reported as verified by default.
+    const bare = resultReport({ status: "payment-submitted", merchantName: "OpenTab", response: { payment: { tx_signature: "" } } });
+    expect(bare["Team attribution verified"]).toBe("unavailable");
+    expect(bare["Transaction hash"]).toBe("unavailable");
+    expect(bare["Raw authorization amount (raw units)"]).toBe("unavailable");
+    expect(resultReport({ status: "s", merchantName: "t", response: { attribution_verified: false } })["Team attribution verified"]).toBe("false");
+  });
+});
+
+describe("mock HSP kept state", () => {
+  it("a later mock process still knows a payment submitted by an earlier one", async () => {
+    const seller = privateKeyToAccount(generatePrivateKey());
+    const buyer = privateKeyToAccount(generatePrivateKey());
+    const stateFile = path.join(mkdtempSync(path.join(tmpdir(), "opentab-mock-")), "flows.jsonl");
+
+    const first = new MockHspClient({ stepMs: 5, stateFile });
+    const order = await createOrder(first, { merchantName: "team", payTo: seller.address, amountRaw: 2n * USDC }, noLog, "s");
+    await payOrder(first, { flowId: order.flowId, account: buyer, expectedPayTo: seller.address, amountRaw: 2n * USDC, maxFeeRaw: 0n, approve: yes, log: noLog, actor: "b" });
+    await new Promise((r) => setTimeout(r, 60));
+
+    const later = new MockHspClient({ stepMs: 5, stateFile });
+    expect(later.gatewayRecord(order.flowId)).toMatchObject({
+      status: "payment-finalized",
+      payer_address: buyer.address,
+      to_pay_address: seller.address,
+      usd_amount: "2",
+      payment_request_id: order.paymentRequestId,
+    });
+    // A mock without the file knows nothing of it
+    expect(() => new MockHspClient().gatewayRecord(order.flowId)).toThrow(/unknown flow_id/);
   });
 });
 

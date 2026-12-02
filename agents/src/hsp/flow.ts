@@ -10,12 +10,15 @@ import { randomBytes } from "node:crypto";
 import { keccak256, parseUnits, toHex, type Hex, type LocalAccount } from "viem";
 import type { ApproveFn } from "../approve.js";
 import type { LogFn } from "../log.js";
-import type { ChainVerifier } from "./chainFinality.js";
+import { rpcTokenBalance, type ChainVerifier, type TokenBalanceFn } from "./chainFinality.js";
 import { formatUsdc } from "../policy.js";
 import {
+  FAILED_STATUS,
   FINAL_STATUS,
   HSP_ERR_QUOTE_EXPIRED,
   HspError,
+  KNOWN_STATUSES,
+  TIMEOUT_STATUS,
   buildArgs,
   pick,
   selectPayToken,
@@ -211,12 +214,84 @@ export interface PayParams {
   maxFeeRaw: bigint;
   /** Order expiry. If approval is late and little time remains before it, OrderStale is thrown without signing or submitting */
   expiresAt?: string;
+  /** Team name (merchant_name) the buyer expects on the order. If HSP holds the order under another name, nothing is signed */
+  expectedMerchantName?: string;
+  /**
+   * Reads the payer's balance of the payment token. In live mode the payment chain is read when this is not given.
+   * In mock mode no token moves, so the balance is checked only when a reader is given.
+   */
+  tokenBalance?: TokenBalanceFn;
   approve: ApproveFn;
   log: LogFn;
   actor: string;
 }
 
 export const DEFAULT_MAX_FEE_RAW = BigInt(Math.round(Number(process.env.MAX_HSP_FEE_USDC ?? "0.5") * 1_000_000));
+
+/** What HSP holds about an order before it is paid: the team it is attributed to and who bears the network fee */
+export interface OrderInfo {
+  merchantName?: string;
+  /** gas_fee_advanced of the order's network. true: the platform advances the network fee. false: the payer bears it, inside the total */
+  gasFeeAdvanced?: boolean;
+}
+
+/**
+ * Reads the order back from HSP (get_order). The HSP guide says the network-fee treatment is taken from the order's
+ * gas_fee_advanced field, not inferred. A field the response does not carry stays undefined and is shown as unavailable.
+ */
+export async function readOrderInfo(hsp: HspClient, flowId: string, network: string, log: LogFn, actor: string): Promise<OrderInfo> {
+  const tag = `[HSP ${hsp.mode}]`;
+  let res: Json;
+  try {
+    res = await hsp.getOrder(buildArgs("get_order", hsp.inputSchema("get_order"), { flow_id: flowId }));
+  } catch (e) {
+    // The actual error is shown. Nothing is assumed in place of the missing values.
+    log(actor, "hsp.get_order.error", `${tag} get_order failed (${(e as Error).message.split("\n")[0]}). Team name and network-fee treatment are unavailable`, {
+      hsp: hsp.mode,
+      flow_id: flowId,
+      error: (e as Error).message,
+    });
+    return {};
+  }
+  const configs = Array.isArray(res.gas_fee_configs) ? (res.gas_fee_configs as Json[]) : [];
+  const cfg = configs.find((c) => c.network === network) ?? (configs.length === 1 ? configs[0] : undefined);
+  const advanced = cfg?.gas_fee_advanced ?? res.gas_fee_advanced;
+  const info: OrderInfo = {
+    merchantName: typeof res.merchant_name === "string" ? res.merchant_name : undefined,
+    gasFeeAdvanced: typeof advanced === "boolean" ? advanced : undefined,
+  };
+  log(actor, "hsp.get_order", `${tag} Order read back: team ${info.merchantName ?? "unavailable"}, gas_fee_advanced ${info.gasFeeAdvanced ?? "unavailable"}`, {
+    hsp: hsp.mode,
+    flow_id: flowId,
+    merchant_name: info.merchantName ?? null,
+    gas_fee_advanced: info.gasFeeAdvanced ?? null,
+    status: res.status ?? null,
+  });
+  return info;
+}
+
+const gasTreatment = (advanced: boolean | undefined) =>
+  advanced === true
+    ? "advanced by the platform, not part of the total (gas_fee_advanced: true)"
+    : advanced === false
+      ? "paid by the payer, included in the total (gas_fee_advanced: false)"
+      : "unavailable (the order does not state gas_fee_advanced)";
+
+/** The payer wallet holds less of the payment token than the total to authorize. Nothing was signed. A human funds the wallet */
+export class InsufficientBalance extends Error {
+  constructor(
+    readonly owner: string,
+    readonly balanceRaw: bigint,
+    readonly totalRaw: bigint,
+    symbol: string,
+  ) {
+    super(
+      `The payer wallet ${owner} holds ${formatUsdc(balanceRaw)} ${symbol}, less than the total ${formatUsdc(totalRaw)} ${symbol} (token_total_raw ${totalRaw}). ` +
+        `Not signing. A human must fund the wallet; the agent does not.`,
+    );
+    this.name = "InsufficientBalance";
+  }
+}
 
 /** Buyer side: prepare -> verify -> approve -> sign -> finalize -> approve -> submit. On quote expiry (30043), starts again from prepare. */
 export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitted: Json | null; totalRaw: bigint }> {
@@ -229,6 +304,13 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
   const checkFresh = () => {
     if (p.expiresAt !== undefined && Date.now() > Date.parse(p.expiresAt) - ORDER_MIN_REMAINING_MS) throw new OrderStale(p.flowId, p.expiresAt);
   };
+
+  // The order as HSP holds it. merchant_name is the team's reporting name: a wrong name is attributed to another team.
+  const info = await readOrderInfo(hsp, p.flowId, network.name, log, actor);
+  if (p.expectedMerchantName && info.merchantName && info.merchantName !== p.expectedMerchantName) {
+    throw new Error(`HSP holds this order under team "${info.merchantName}", not "${p.expectedMerchantName}" (flow_id ${p.flowId}). Not signing.`);
+  }
+  const readBalance = p.tokenBalance ?? (hsp.mode === "live" ? rpcTokenBalance() : undefined);
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -258,11 +340,29 @@ export async function payOrder(hsp: HspClient, p: PayParams): Promise<{ submitte
       }
       checkTypedData(eip712, { protocol, payer: p.account.address, payTo: p.expectedPayTo, token, totalRaw });
 
+      // HSP guide: before signing, the wallet must hold at least token_total_raw of this exact token contract.
+      let balanceLine = "not checked (mock mode: no token moves)";
+      if (readBalance) {
+        const balance = await readBalance({ token: token.address, chainId: Number(token.chain_id), owner: p.account.address });
+        log(actor, "hsp.balance_check", `${tag} Payer balance ${formatUsdc(balance)} ${token.symbol}, total to authorize ${formatUsdc(totalRaw)}`, {
+          hsp: hsp.mode,
+          flow_id: p.flowId,
+          balance_raw: balance,
+          token_total_raw: totalRaw,
+          token: token.address,
+        });
+        if (balance < totalRaw) throw new InsufficientBalance(p.account.address, balance, totalRaw, token.symbol);
+        balanceLine = `${formatUsdc(balance)} ${token.symbol} (covers the total)`;
+      }
+
       const details = {
+        "Team (merchant_name)": info.merchantName ?? p.expectedMerchantName ?? "unavailable",
         "Pay-to address": p.expectedPayTo,
         "Payer address": p.account.address,
         token_total_raw: `${totalRaw} (${formatUsdc(totalRaw)} ${token.symbol}, order ${formatUsdc(p.amountRaw)} USD)`,
         "Token": `${token.symbol} ${token.address} (${network.display_name ?? network.name}, ${protocol})`,
+        "Network fee": gasTreatment(info.gasFeeAdvanced),
+        "Payer balance": balanceLine,
         flow_id: p.flowId,
         "HSP mode": hsp.mode === "live" ? "live" : "mock",
       };
@@ -332,8 +432,10 @@ export class PaymentFailed extends Error {
   constructor(
     readonly flowId: string,
     readonly status: string,
+    /** payment.status_reason as HSP returned it, when it returned one */
+    readonly reason?: string,
   ) {
-    super(`Payment failed: flow_id ${flowId}, status ${status}`);
+    super(`Payment failed: flow_id ${flowId}, status ${status}` + (reason ? ` (${reason})` : ""));
     this.name = "PaymentFailed";
   }
 }
@@ -420,7 +522,8 @@ export function paymentTxOf(response: Json | undefined): string | undefined {
 const isOrderLookupError = (e: unknown): e is HspError =>
   e instanceof HspError && (e.code === 30001 || /payment (invalid|timeout)/i.test(e.message));
 const ON_CHAIN_STATUSES = ["payment-included", "payment-safe"];
-const FAILED_STATUS = /fail|reject|cancel|expire|timeout/i;
+/** HSP guide: after this long without payment-safe, payment-finalized or payment-failed, "Pending confirmation" is reported and querying continues */
+export const PENDING_AFTER_MS = 10 * 60_000;
 
 /** What was seen while waiting for finality. A wait split across several calls resumes from it */
 export interface WaitState {
@@ -432,6 +535,14 @@ export interface WaitState {
   fallbackAnnounced?: boolean;
   /** Number of queries that failed in a row */
   consecutiveErrors?: number;
+  /** When the wait for this payment began (first call) */
+  startedAt?: number;
+  /** "Pending confirmation" has been reported once */
+  pendingAnnounced?: boolean;
+  /** The payment-timeout status has been reported once */
+  timeoutAnnounced?: boolean;
+  /** Statuses outside the HSP guide that have been reported */
+  unrecognized?: string[];
 }
 
 /** Reads the HSP gateway payment record by flow_id (the payment status API the HSP payment page uses) */
@@ -467,7 +578,15 @@ export interface FinalityFallback {
 
 /**
  * Polls query_payment periodically (every 15 s when live). Returns only on payment-finalized.
- * payment-safe is not finality.
+ *
+ * Statuses follow the HSP Agentic Payment guide's table:
+ *  - payment-submitted, payment-verified, payment-processing, payment-included: keep querying the same payment.
+ *  - payment-timeout: the payment remains recoverable. Keep querying the same payment; no new order is created.
+ *  - payment-safe: on chain with half of the confirmations. Not finality. The guide's reporting agent stops here;
+ *    this code keeps querying, because the ledger is written only at payment-finalized.
+ *  - payment-finalized: final.
+ *  - payment-failed: stop and report payment.status_reason.
+ *  - anything else: shown as returned. Neither success nor failure is inferred from the name.
  */
 export async function waitFinalized(
   hsp: HspClient,
@@ -483,14 +602,58 @@ export async function waitFinalized(
     paymentRequestId?: string;
     /** When the wait is split across several calls, resumes from the state seen in the earlier call (pass the same object again) */
     state?: WaitState;
+    /** After this long without payment-safe, payment-finalized or payment-failed, "Pending confirmation" is reported once (default 10 minutes) */
+    pendingAfterMs?: number;
   },
 ): Promise<FinalizedPayment> {
   const interval = p.intervalMs ?? (hsp.mode === "live" ? 15_000 : Number(process.env.MOCK_HSP_POLL_MS ?? 150));
   const timeout = p.timeoutMs ?? (hsp.mode === "live" ? 20 * 60_000 : 60_000);
+  const pendingAfter = p.pendingAfterMs ?? PENDING_AFTER_MS;
   const start = Date.now();
   const tag = `[HSP ${hsp.mode}]`;
   const fb = p.fallback && (p.fallback.gateway || p.fallback.chain) ? p.fallback : undefined;
   const st = p.state ?? { last: "" };
+  st.startedAt ??= start;
+
+  /** Applies the guide's status table to a status that is not final. Only payment-failed throws. */
+  const onStatus = (status: string, source: "query_payment" | "gateway", reason: unknown) => {
+    if (status === FAILED_STATUS) throw new PaymentFailed(p.flowId, status, typeof reason === "string" && reason ? reason : undefined);
+    if (status === TIMEOUT_STATUS && !st.timeoutAnnounced) {
+      st.timeoutAnnounced = true;
+      p.log(p.actor, "hsp.payment_timeout", `${tag} HSP reports ${TIMEOUT_STATUS} (${source}). The payment remains recoverable: the same payment keeps being queried and no new order is created`, {
+        hsp: hsp.mode,
+        flow_id: p.flowId,
+        payment_request_id: p.paymentRequestId ?? null,
+        source,
+      });
+    }
+    if (!KNOWN_STATUSES.has(status) && !st.unrecognized?.includes(status)) {
+      (st.unrecognized ??= []).push(status);
+      p.log(p.actor, "hsp.unrecognized_status", `${tag} Status "${status}" (${source}) is not in the HSP guide. It is shown as returned; neither success nor failure is assumed. Querying continues`, {
+        hsp: hsp.mode,
+        flow_id: p.flowId,
+        payment_request_id: p.paymentRequestId ?? null,
+        source,
+        unrecognized_status: status,
+      });
+    }
+  };
+
+  /** HSP guide: 10 minutes without payment-safe, payment-finalized or payment-failed -> report "Pending confirmation" with both identifiers and keep querying */
+  const reportPending = () => {
+    const reachedSafe = st.last === "payment-safe" || st.lastGateway === "payment-safe";
+    if (st.pendingAnnounced || reachedSafe || Date.now() - st.startedAt! <= pendingAfter) return;
+    st.pendingAnnounced = true;
+    const reqId = p.paymentRequestId ?? (st.lastGood?.payment_request_id as string | undefined);
+    p.log(
+      p.actor,
+      "hsp.pending_confirmation",
+      `${tag} Pending confirmation: ${Math.round(pendingAfter / 60_000)} minutes without payment-safe, payment-finalized or payment-failed. ` +
+        `flow_id ${p.flowId}, payment_request_id ${reqId ?? "unavailable"}. The same payment keeps being queried; no new order is created`,
+      { hsp: hsp.mode, flow_id: p.flowId, payment_request_id: reqId ?? null, last_status: st.last || st.lastGateway || null },
+    );
+  };
+
   for (;;) {
     try {
       const polled = await pollOnce();
@@ -511,6 +674,7 @@ export async function waitFinalized(
         });
       }
     }
+    reportPending();
     if (Date.now() - start > timeout) throw new WaitTimeout(p.flowId, st.last || st.lastGateway || "checking");
     await new Promise((r) => setTimeout(r, interval));
   }
@@ -571,7 +735,7 @@ export async function waitFinalized(
         if (wantReq && rec.payment_request_id && rec.payment_request_id !== wantReq) {
           throw new SettlementMismatch(`The gateway's payment_request_id (${String(rec.payment_request_id)}) differs from the order's (${wantReq}).`);
         }
-        if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
+        if (status !== FINAL_STATUS) onStatus(status, "gateway", rec.status_reason);
         if (status === FINAL_STATUS) {
           if (typeof rec.tx_signature !== "string" || !rec.tx_signature) throw new SettlementMismatch("The gateway's finalized record has no transaction hash.");
           if (knownTx && !sameAddr(rec.tx_signature, knownTx)) {
@@ -637,7 +801,7 @@ export async function waitFinalized(
       if (status === FINAL_STATUS) {
         return { status, response: res, ref: paymentRefOf(hsp.mode, p.flowId), elapsedMs: Date.now() - start, finalitySource: "hsp" };
       }
-      if (FAILED_STATUS.test(status)) throw new PaymentFailed(p.flowId, status);
+      onStatus(status, "query_payment", ((res.payment as Json | undefined) ?? {}).status_reason ?? res.status_reason);
     }
     return {};
   }
@@ -653,13 +817,16 @@ export const SELLER_SHORTFALL_BPS = 200n;
 export function verifySettlement(
   response: Json,
   want: { order: Order; payer: string },
-): { paidRaw?: bigint; payer?: string; txHash?: string } {
+): { paidRaw?: bigint; payer?: string; txHash?: string; attributionVerified?: boolean } {
   const { order } = want;
   const pay = ((response.payment as Json | undefined) ?? {}) as Json;
   const fail = (why: string) => {
     throw new Error(`Payment check failed (flow_id ${order.flowId}): ${why}. Not writing to the ledger.`);
   };
+  // false stops the record. When query_payment never answered for this payment (it returns a lookup error once the
+  // order is finalized or expired), the field is absent: attribution is then reported as unavailable, never as verified.
   if (response.attribution_verified === false) fail("HSP could not verify the merchant name (attribution_verified: false)");
+  const attributionVerified = typeof response.attribution_verified === "boolean" ? response.attribution_verified : undefined;
 
   const paidTo = pay.to_pay_address ?? response.pay_to;
   if (typeof paidTo === "string" && !sameAddr(paidTo, order.payTo)) fail(`pay-to address ${paidTo}`);
@@ -681,5 +848,41 @@ export function verifySettlement(
     if (paidRaw < floor) fail(`amount received ${formatUsdc(paidRaw)} is more than 2% below the order ${formatUsdc(order.amountRaw)}`);
   }
 
-  return { paidRaw, payer: typeof payer === "string" ? payer : undefined, txHash: paymentTxOf(response) };
+  return { paidRaw, payer: typeof payer === "string" ? payer : undefined, txHash: paymentTxOf(response), attributionVerified };
+}
+
+/**
+ * The result report from the HSP Agentic Payment guide, built only from values that were actually returned or retained.
+ * A value that was not returned is reported as "unavailable". Status and team attribution are reported separately.
+ */
+export function resultReport(r: {
+  /** The status as HSP returned it, with its source when it did not come from query_payment */
+  status: string;
+  merchantName: string;
+  /** The HSP response the status came from (query_payment, or the last good one with the gateway record put into it) */
+  response: Json;
+  /** token_total_raw from prepare_payment, when the caller retained it */
+  tokenTotalRaw?: bigint;
+}): Record<string, string> {
+  const pay = ((r.response.payment as Json | undefined) ?? {}) as Json;
+  const text = (...vs: unknown[]) => {
+    const v = vs.find((x) => (typeof x === "string" && x.length > 0) || typeof x === "number" || typeof x === "bigint" || typeof x === "boolean");
+    return v === undefined ? "unavailable" : String(v);
+  };
+  return {
+    "Payment status": r.status,
+    "Hackathon team": r.merchantName,
+    "Team attribution verified": text(r.response.attribution_verified),
+    Network: text(pay.network, r.response.network),
+    "Raw authorization amount (raw units)": text(r.tokenTotalRaw, r.response.token_total_raw),
+    "Recipient address": text(pay.to_pay_address, r.response.pay_to),
+    "Payer address": text(pay.payer_address, r.response.payer),
+    "Transaction hash": text(paymentTxOf(r.response)),
+  };
+}
+
+export const RESULT_REPORT_TITLE = "HSP Agentic Payment — QA Result";
+
+export function formatResultReport(report: Record<string, string>): string {
+  return [RESULT_REPORT_TITLE, ...Object.entries(report).map(([k, v]) => `${k}: ${v}`)].join("\n");
 }

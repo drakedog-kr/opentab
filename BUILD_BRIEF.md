@@ -168,7 +168,7 @@ Expected results: in scene 3, Conservative gives a limit of 4 USDC for 3 days an
 
 ### mock
 
-- Implements the same interface. It moves the status through `payment-submitted → payment-verified → payment-included → payment-safe → payment-finalized` in that order.
+- Implements the same interface. It moves the status through `payment-submitted → payment-verified → payment-processing → payment-included → payment-safe → payment-finalized` in that order.
 - It also imitates quote expiry (5 minutes) and the failed status.
 - Every output and the raw text of `paymentRef` in every ledger record must make it evident that it is mock.
 

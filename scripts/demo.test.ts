@@ -8,8 +8,10 @@ import { scene2 } from "./scene2.js";
 import { scene3 } from "./scene3.js";
 import { scene4 } from "./scene4.js";
 import { scene5 } from "./scene5.js";
+import { FAKE_AMOUNT, scene6 } from "./scene6.js";
 import { seed } from "./seed.js";
 import { pendingPaymentsFromLog, recoverPending } from "./lib/recover.js";
+import { USDC } from "../agents/src/policy.js";
 import { createWorld, type World } from "./lib/world.js";
 
 const hasAnvil = existsSync(path.join(homedir(), ".foundry", "bin", "anvil"));
@@ -41,6 +43,16 @@ describe.skipIf(!hasAnvil)("Demo scenario (anvil + mock HSP)", () => {
   it("scene 3: different terms from each seller", () => scene3(w), 30_000);
   it("scene 4: reduced offer from the total outstanding balance, 700 after repayment", () => scene4(w), 30_000);
   it("scene 5: guarantee, default, guarantor payment", () => scene5(w), 30_000);
+  it("scene 6: a false record by a trusted creditor does not raise the score or the limit", () => scene6(w), 30_000);
+
+  it("with payment proofs off, the same false record would raise both (what scene 6 guards against)", async () => {
+    // What the contract says about A after scene 6: the trusted creditor's 1,000 USDC record is counted
+    const stats = await w.ledger.statsOf(w.A.address, w.trusted);
+    expect(stats.paidTotal).toBe(8n * USDC + FAKE_AMOUNT);
+    // What the Aggressive seller used: the record is left out
+    const q = await w.A.requestCredit(w.refs.aggressive, "basic");
+    expect(q.decision).toMatchObject({ kind: "approve", score: 620, limit: 8n * USDC });
+  });
 
   it("the ledger holds no funds", async () => {
     expect(await w.ledger.pub.getBalance({ address: w.ledger.address })).toBe(0n);

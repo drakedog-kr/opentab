@@ -18,6 +18,20 @@ A seller agent uses that score and its own policy to set a credit limit and a te
 2. **Total outstanding balance.** A seller does not look only at what the buyer owes that seller. The limit is judged against everything the buyer owes other sellers plus the amounts it is guaranteeing.
 3. **Seller-view score.** Bonus points count only records written by counterparties the seller trusts. Anyone can write to the ledger, but records posted by a fake seller do not pass the assessment.
 
+On top of these, a seller does not take even a trusted creditor's word for a payment. A payment record counts toward the score and the credit limit only after HSP's own record confirms the payment behind it (see "Abuse resistance").
+
+## How it maps to Track 2
+
+The track asks for agent-to-agent payments through HSP: the Payment Agent takes the receiving agent's payment terms, creates a Payment Mandate, signs with its wallet, and uses HSP's Gateway to verify and execute the on-chain payment.
+
+| Track 2 wording | In OpenTab |
+| --- | --- |
+| The receiving agent's payment terms | The seller agent creates the order with `create_order`: a cart mandate with its pay-to address, the amount in USD, and the network and token from `get_chain_config` |
+| The Payment Agent creates a Payment Mandate | The buyer agent calls `prepare_payment` for that order and, after the signature, `finalize_payment`, which returns the payment mandate |
+| Wallet signature | The buyer agent signs the EIP-712 data HSP returned, unchanged, after a human approves the pay-to address, the payer address and the amount |
+| HSP's Gateway verifies and executes the payment | `submit_payment`. The Gateway broadcasts the transfer (EIP-3009); the buyer only signs |
+| A2A settlement | The seller agent confirms finality and writes the payment to the ledger on HSK Chain. Credit itself is also agent to agent: the IOU terms are signed by the buyer agent (and the guarantor agent) and verified by the contract |
+
 ## Demo scenario
 
 | Scene | What happens | Result |
@@ -31,12 +45,14 @@ A seller agent uses that score and its own policy to set a credit limit and a te
 
 The reference numbers come from `reference/credit_sim.py`. The contract tests, the policy tests and the demo scripts all check the same values.
 
+One more scene is not part of the default run: in scene 6 a trusted creditor's wallet writes a 1,000 USDC payment that never happened, and the score and the limit do not move (see "Abuse resistance").
+
 ## Current status
 
 | Item | Status |
 | --- | --- |
 | Contract and tests (`forge test`, 30 tests) | Passing |
-| Assessment rules, HSP mock, end-to-end scenario (`npm test`, 75 tests) | Passing |
+| Assessment rules, HSP mock, end-to-end scenario (`npm test`, 106 tests) | Passing |
 | Seed + scenes 1–5, anvil + **mock HSP** | Ran. Every score and decision matched the expected values |
 | Seed + scenes 1–5, **HSK testnet** + **mock HSP** | Ran (221 s; terms and grace periods were waited out in real time). Every score and decision matched the expected values |
 | Connection to the live HSP server (`npm run hsp:check`) | Connected. Queried the 8 tools, their input schemas and `get_chain_config` (2026-12-01) |
@@ -44,6 +60,8 @@ The reference numbers come from `reference/credit_sim.py`. The contract tests, t
 | Live HSP payment (sign, submit) | One probe payment succeeded (2026-12-01). The transaction was confirmed as finalized on Sepolia |
 | Confirming `payment-finalized` from HSP | Confirmed in the HSP gateway's payment record. Not possible through the MCP tool `query_payment` (querying a completed order returns 30001, querying an order past its expiry returns `payment timeout`; explained below) |
 | Seed + scenes 1–5, **HSK testnet** + **live HSP** | Ran (2026-12-01). All six real payments were finalized and recorded on the ledger. Every score and decision matched the expected values. The run stopped once in scene 1 and was resumed to the end (see "Payments in the demo scenario" below) |
+| HSP Agentic Payment guide (revision 2026-10-30) | Checked rule by rule on 2026-12-02 (see "Conformance with the HSP Agentic Payment guide"). The changes that check produced (status table, balance check before signing, pending notice, result report) are covered by tests against **mock HSP** and by a read-only balance read on Sepolia. They have **not** been run against live HSP: the six live payments were made on 2026-12-01 with the code as it was before these changes |
+| Payment proofs (a seller checks other creditors' payment records against HSP) | Added 2026-12-02. Covered by tests with **mock HSP**: unit tests, scene 6, and the scenes run as separate processes. Checked read-only against the **live** ledger: `npm run audit` verified all six live payments against the HSP gateway and none of the five fake seller records. It has not been part of a live credit assessment, because the live run predates it |
 | HSK testnet deployment | Two ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and the ledger for the live HSP run |
 | Mainnet deployment | Not deployed (only if selected for the demo; the script is ready) |
 
@@ -104,6 +122,7 @@ AUTO_APPROVE=1 npm run demo
 - Without `AUTO_APPROVE=1`, the terminal asks for approval before each signature and each submission. Auto-approval is allowed only in mock mode.
 - With `DEMO_PAUSE=1`, the demo waits for Enter between scenes.
 - Steps can be chosen, for example `npm run demo -- --scenes=seed,1,3,4`. If a run stopped midway, continue with the same environment variables, for example `--scenes=4,5`.
+- Scene 6 (a false record written by a trusted creditor) runs only when it is named: `npm run demo -- --scenes=seed,6`, or `--scenes=seed,1,2,3,4,5,6`. It needs mock HSP.
 - If a run stopped after a payment was submitted but before it was recorded on the ledger, add `--recover=runs/<log of that run>.jsonl`. The payment is resumed, not paid again (see "Resuming a submitted payment" below). When a run stops this way, the terminal prints the exact command.
 
 ### Ledger view
@@ -167,7 +186,7 @@ npm run hsp:probe
 npm run hsp:probe -- --pay
 ```
 
-8. Set `HSP_MODE=live`, `TEAM_NAME` and `LEDGER_RPC_URL=https://testnet.hsk.xyz` in `.env` and run the demo. Auto-approval is blocked in live mode, so a human approves every payment.
+8. Set `HSP_MODE=live`, `TEAM_NAME` and `LEDGER_RPC_URL=https://testnet.hsk.xyz` in `.env` and run the demo. Auto-approval is blocked in live mode, so a human approves every payment. At the start of a live run a human also confirms the team name (`merchant_name`), the recipient addresses and the payer addresses, one item at a time.
 
 Choose `DAY_LENGTH_SECONDS` (the length of one day) after measuring how long HSP payments take to finalize. The repayment in scene 4 has to be finalized within 3 days, and so does the guarantor payment in scene 5. The probe payment took about 18 minutes to finalize on Sepolia, so a day of about 900 seconds (a 45-minute term) is suitable. The whole run then takes close to two hours.
 
@@ -236,7 +255,9 @@ Reply from the hackathon organizers (2026-12-01): several teams have asked about
 Two things were changed because of this.
 
 - After a human approval, the buyer agent checks again how much of the order's lifetime is left. With less than 30 minutes left, it neither signs nor submits; it takes a fresh order from the seller and asks for approval again.
-- The seller agent treats `payment timeout` as an "order lookup error", the same as 30001. By default it reports that finality could not be confirmed and stops; with the fallback enabled, it confirms finality as described below.
+- The seller agent treats the `payment timeout` error as an "order lookup error", the same as 30001. By default it reports that finality could not be confirmed and stops; with the fallback enabled, it confirms finality as described below.
+
+This error is not the `payment-timeout` status. The HSP guide lists `payment-timeout` as a status of a payment that remains recoverable; when a query answers with that status, the same payment keeps being queried (see "Conformance with the HSP Agentic Payment guide").
 
 ### How payment finality is confirmed
 
@@ -281,6 +302,105 @@ Finality of all six was confirmed through the fallback (`hsp-gateway+onchain`). 
 
 Values read directly from the ledger after the run: A has a seller-view score of 620 and an all-records score of 620; B has a seller-view score of 200 and an all-records score of 400; the outstanding balance of both is 0. IOU #1 is repaid and IOU #2 was paid by the guarantor. All six `paymentRef` values above are marked as used. These match the expected values in the build brief.
 
+## Conformance with the HSP Agentic Payment guide
+
+The organizers' "HSP Agentic Payment — Setup and Execution Guide" (revision 2026-10-30; the Q&A confirms the Seoul event uses the same MCP server and guide) was checked rule by rule on 2026-12-02.
+
+| Guide rule | In OpenTab |
+| --- | --- |
+| Connect over Streamable HTTP and confirm that all eight tools are present; stop if one is missing | `agents/src/hsp/live.ts` lists the tools after connecting and stops, naming the missing tool |
+| Inspect the live input schemas; do not invent arguments | Every call's arguments are built from the queried schema (`buildArgs`). A test compares the mock's schemas with a snapshot of the live ones |
+| Do not keep retrying a blocked endpoint | `npm run hsp:check` reports a 403 and does not retry |
+| Token approvals and funding are done by a human | The agents never send a funding or approval transaction. `npm run preflight` only reads |
+| Network, token and protocol come from `get_chain_config` | `createOrder` and `payOrder` take them from the current response |
+| A human confirms `merchant_name`, `pay_to` and the payer address, one item at a time | Asked as three separate questions at the start of a live run. The team name is shown again at every payment approval, read back from the order with `get_order`; an order held under another team's name is not signed |
+| Cart mandate: USD, RFC3339 expiry, x402 version 2, no `merchant_authorization` | `createOrder` in `agents/src/hsp/flow.ts` |
+| `prepare_payment` → wallet signature → `finalize_payment` → `submit_payment`; sign only the returned `eip712` | `payOrder`. The data to sign is checked against the pay-to address, payer, token, chain and `token_total_raw`, then signed unchanged |
+| Show the recipient, the payer and `token_total_raw` and wait for explicit approval before signing, and again before submission | Two terminal prompts per payment. Auto-approval exists only in mock mode |
+| Before signing, the wallet must hold at least `token_total_raw` of the exact token | `payOrder` reads the balance on the payment chain and does not sign when it is short (`InsufficientBalance`) |
+| Take the network-fee treatment from the order's `gas_fee_advanced` | Read from `get_order` and shown at approval. If the order does not state it, it is shown as unavailable |
+| Quote expired or error 30043: prepare again and sign the new data | `payOrder` starts again from `prepare_payment` |
+| Uncertain submission: query the same payment; never create a duplicate order | `payOrder` hands the same `flow_id` on to be queried. A run that ended midway is resumed with `--recover` |
+| Query every 15 seconds with the same team name; report attribution only when `attribution_verified` is true | `waitFinalized`. `attribution_verified: false` stops the ledger record. When the field was not returned, attribution is logged as unavailable, never as verified |
+| `payment-submitted`, `payment-verified`, `payment-processing`, `payment-included`: keep querying | Same |
+| `payment-timeout`: the payment remains recoverable; keep querying the same payment | Same. It is logged once and no new order is created |
+| `payment-finalized` is final; `payment-safe` is not | Same. The ledger is written only at `payment-finalized` |
+| `payment-failed`: stop and report `payment.status_reason` | Same. No other status is treated as a failure |
+| Unrecognized status or failed query: show what was returned; infer nothing | An unknown status is logged as returned and querying continues. A failed query is logged with its error |
+| After 10 minutes without `payment-safe`, `payment-finalized` or `payment-failed`: report "Pending confirmation" with both identifiers and keep querying | Logged once per payment with `flow_id` and `payment_request_id` |
+| Result report with actual values only | The seller logs it for every recorded payment (`hsp.result`), and `npm run hsp:probe -- --pay` prints it in the guide's layout. A value that was not returned is reported as unavailable |
+
+Where OpenTab differs from the guide, on purpose:
+
+- **After `payment-safe`.** The guide's reporting agent stops querying at `payment-safe` and reports that the payment is not yet final. OpenTab keeps querying, because a ledger record needs `payment-finalized`.
+- **Wallet.** The guide's example signs with OKX Agentic Wallet. OpenTab's agents sign with local test-only keys (viem). The data that is signed is the same `eip712` object HSP returns.
+- **Order lookup errors.** On the test server, `query_payment` returns an error once an order is finalized or past its expiry, so the guide's `payment-finalized` answer never arrives through that tool. The opt-in fallback described above reads HSP's own gateway payment record and the payment chain instead.
+
+## Abuse resistance
+
+A credit score is worth gaming, so this is what was checked. The list comes from reading the contract against known patterns of credit fraud (wash trading, bust-out, identity recycling, sybil guarantees, front-running). It is not the result of an external audit.
+
+### What stops what
+
+| Attack | What stops it |
+| --- | --- |
+| Agents trade among themselves to build a score | Bonuses count only records by creditors the seller trusts (scene 2) |
+| Many small payments to one creditor | At most 3 qualifying payments per creditor, each of at least 1 USDC |
+| Lowering someone else's score with a false late repayment or default | A penalty arises only from an IOU that the buyer (and the guarantor) signed with EIP-712 |
+| Recording the same payment twice | A payment reference can be used only once |
+| Borrowing from several sellers at the same time | The limit is judged against the total outstanding balance, guarantees included (scene 4) |
+| Declaring a default early | The contract enforces the due date and the grace period |
+| A trusted creditor records a payment that never happened, or a larger amount than was paid | Payment proofs (scene 6) |
+| A guarantor farms the guarantee bonus with many small IOUs for accounts it controls | With payment proofs on, a guarantee success needs a proven repayment of at least 1 USDC and counts once per borrower |
+
+### Payment proofs
+
+The contract takes a creditor's word for a payment: `recordPrepaid` and `recordRepayment` do not look at any payment. The trust list keeps unknown creditors out, but a trusted creditor that colludes, or whose key is misused, could write a payment of any amount and raise a buyer's credit limit with it.
+
+So a seller checks before it counts (`agents/src/proofs.ts`):
+
+1. A record on the ledger carries `paymentRef = keccak256("hsp:<mode>:<flow_id>")`. The payer holds the text behind that hash: its receipt. A buyer agent keeps the receipts of its finalized payments and presents them with a pay-later request.
+2. For every payment record that another trusted creditor wrote for the applicant, the seller finds the receipt and asks HSP for the payment with that `flow_id` (the gateway's payment record, the same one the finality fallback reads).
+3. The record counts only when HSP reports the payment as `payment-finalized`, from this buyer, to this creditor, for the recorded amount.
+4. The score and the limit are computed from what is left. Records the seller wrote itself need no proof: it wrote them only after confirming finality. Penalties and the outstanding balance are never reduced.
+
+A record that cannot be checked is left out; it is not a reason to reject. If the ledger's records cannot be read at all, no record by another creditor counts. Each assessment logs how many records were checked, how many passed, and why the rest were left out (`seller.proofs`).
+
+The check is on by default; `PAYMENT_PROOFS=off` turns it off and `HSP_GATEWAY_URL` sets the gateway to ask. The check lives in the seller agent, so the contract's `scoreOf` and the ledger view still show the score as the contract counts it. When every record is proven, the two are equal; that is the case for the whole demo scenario, whose expected values did not change.
+
+Scene 6 shows the case it is for (mock HSP):
+
+```bash
+AUTO_APPROVE=1 npm run demo -- --scenes=seed,6
+```
+
+The Conservative seller's wallet, which the Aggressive seller trusts, records a 1,000 USDC prepayment for A with no HSP payment behind it. On the contract, A's total paid rises from 6 to 1,006 USDC and its seller-view score from 650 to 700. The Aggressive seller's offer does not change: score 650, limit 6 USDC. With `PAYMENT_PROOFS=off` the same request is offered a limit of 1,006 USDC, and the scene's check fails.
+
+### Audit of a ledger
+
+`npm run audit` checks every payment on a ledger against HSP in the same way. It only reads: no key is used and nothing is written.
+
+```bash
+LEDGER_RPC_URL=https://testnet.hsk.xyz LEDGER_ADDRESS=0x60256489f1b4Ba51266E1D71F482BfA0Fb435259 npm run audit
+```
+
+Result on the ledger of the live run (2026-12-02): 11 payment records, 6 verified against the live HSP gateway and 5 not verified.
+
+- The six verified records are the six live payments listed above: for each, HSP reports `payment-finalized` with the same payer, recipient and amount as the ledger.
+- The five that are not verified are the records the fake seller wrote on purpose in scene 2. No HSP payment exists for them.
+
+The receipts come from the run logs (`runs/*.jsonl`), so the audit needs the logs of the runs that made the payments.
+
+### Known gaps
+
+| Gap | Why it is open | Plan |
+| --- | --- | --- |
+| Real payments between colluding parties | A proof shows that a payment happened, not that it was a sale. A colluding trusted creditor can receive real payments and hand the money back. The per-creditor cap bounds the score this buys, but not the limit | Cap what one creditor's records can add to a limit |
+| Build a history, then default, then start again under a new address | The limit follows the total paid, and nothing ties an address to its owner | Limits that step up with the age and length of a history |
+| A creditor withholds a repayment record | Only the creditor can record a repayment | A buyer dispute backed by the HSP receipt |
+| Blocking a record by using its payment reference first | The used-reference check is shared by all creditors | Scope references to the creditor that records them (contract change) |
+| The proof check is not in the contract | `scoreOf` counts a trusted creditor's records as written; the check runs in the seller agent | An attestation the contract can verify |
+
 ## Layout
 
 ```
@@ -288,6 +408,7 @@ contracts/src/CreditLedger.sol   ledger contract
 contracts/test/                  contract tests
 contracts/script/Deploy.s.sol    deployment script (testnet and mainnet)
 agents/src/policy.ts             seller assessment rules (pure functions)
+agents/src/proofs.ts             payment proofs: checks other creditors' payment records against HSP
 agents/src/seller.ts             seller agent (HTTP server)
 agents/src/buyer.ts              buyer agent (includes the inbox for guarantee requests and guarantor claims)
 agents/src/ledger.ts             contract reads and writes
@@ -296,7 +417,7 @@ agents/src/hsp/live.ts           connection to the live HSP MCP server
 agents/src/hsp/mock.ts           mock implementation
 agents/src/hsp/flow.ts           payment flow (order, prepare, approve, sign, submit, wait for finality)
 agents/src/llm.ts                negotiation sentence and explanation (not involved in decisions)
-scripts/                         seed, scene1–5, demo
+scripts/                         seed, scene1–6, demo, audit (read-only check of a ledger against HSP)
 web/                             ledger view (read-only)
 docs/brand/                      logo (symbol as SVG, lockup and icon as PNG)
 reference/credit_sim.py          reference simulation
@@ -309,6 +430,7 @@ reference/credit_sim.py          reference simulation
 - **Whoever writes a record is the creditor.** Anyone can be a creditor, and the reader chooses which creditors to trust (`scoreOf(agent, creditors[])`).
 - **A negative record needs the signature of the party it concerns.** Late repayments, defaults and guarantor payments arise only from IOUs that the buyer (and the guarantor) signed with EIP-712. Nobody can lower another agent's score without that signature.
 - **Only finalized payments are recorded.** The seller writes to the ledger only after confirming `payment-finalized` from HSP itself. `payment-safe` is not final. The same `paymentRef` cannot be recorded twice.
+- **A payment record counts only when HSP confirms it.** A seller counts a record another creditor wrote only after HSP's own record shows that payment as finalized, with the same payer, recipient and amount.
 - **A human approves before each signature and each submission.** The pay-to address, payer address and amount are shown. If the pay-to address or the amount differs from what the buyer knows, the buyer does not sign.
 
 ### Score
@@ -333,6 +455,7 @@ Rules that the build brief does not specify and the implementation settled.
 - The term of a guaranteed IOU (1 day) is enforced by the contract.
 - The buyer and the guarantor each sign the same terms (`IOUTerms`). The terms carry a `nonce` and a signature deadline, and the same terms can open an IOU only once.
 - When the seller receives signed terms, it reads the ledger again and reassesses. It does not trust the quote it gave earlier.
+- A seller counts a payment record written by another creditor only after checking it against HSP's record of that payment, and counts a guarantee success once per borrower (see "Abuse resistance"). The contract's own score is not changed by this.
 
 ## Out of scope for this version
 
@@ -342,6 +465,14 @@ Rules that the build brief does not specify and the implementation settled.
 - Penalties that fade over time
 - Buyer disputes
 - Private transaction amounts
+
+## Roadmap
+
+1. **Mainnet.** Deploy the ledger on HSK Chain mainnet (chain ID 177) with a real day length (`DAY_LENGTH_SECONDS=86400`). The deployment script is the same one used for testnet. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
+2. **Payment proofs in the contract.** Today a seller agent checks payment records against HSP before it counts them. Next: an attestation the contract itself can verify, so that `scoreOf` counts only proven payments.
+3. **Score hardening.** The items under "Known gaps": a cap on what one creditor's records can add to a limit, limits that step up with the length of a history, payment references scoped to the creditor that records them, and penalties that fade over time.
+4. **Wider credit products.** Usage-based pay-later, collateral, interest on late repayments and buyer disputes (the items under "Out of scope for this version").
+5. **Open operation.** Verified contract source on the explorer, a public ledger view, and a project site.
 
 ## Development tooling
 

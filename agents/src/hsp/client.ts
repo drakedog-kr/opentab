@@ -128,15 +128,27 @@ export function pick<T = unknown>(tool: string, res: Json, key: string): T {
   return v as T;
 }
 
-/** Payment statuses. Only payment-finalized counts as finalized. payment-safe does not. */
+/**
+ * Payment statuses, in the order the HSP Agentic Payment guide (revision 2026-10-30) lists them.
+ * Only payment-finalized counts as finalized. payment-safe does not.
+ */
 export const PAYMENT_STATUS_ORDER = [
   "payment-submitted",
   "payment-verified",
+  "payment-processing",
   "payment-included",
   "payment-safe",
   "payment-finalized",
 ] as const;
 export const FINAL_STATUS = "payment-finalized";
+/** The only failed status in the HSP guide. No other status is treated as a failure. */
+export const FAILED_STATUS = "payment-failed";
+/** Per the HSP guide the payment remains recoverable: the same payment keeps being queried and no new order is created. */
+export const TIMEOUT_STATUS = "payment-timeout";
+/** Statuses of an order that has not been paid yet (payment-required on the real server, order-created in the mock) */
+const UNPAID_STATUSES = ["payment-required", "order-created"];
+/** Every status this code knows. Any other status is shown as returned; neither success nor failure is inferred from its name. */
+export const KNOWN_STATUSES: ReadonlySet<string> = new Set([...PAYMENT_STATUS_ORDER, FAILED_STATUS, TIMEOUT_STATUS, ...UNPAID_STATUSES]);
 
 // ---------------------------------------------------------------- payment token (get_chain_config)
 

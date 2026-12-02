@@ -4,6 +4,7 @@
  *   npm run demo                      # seed + scenes 1 to 5
  *   npm run demo -- --scenes=seed,1,3,4
  *   npm run demo -- --scenes=4,5      # continue from scene 4 on the same ledger
+ *   npm run demo -- --scenes=seed,6   # scene 6: a false record by a trusted creditor (mock HSP only, not in the default run)
  *   npm run demo -- --recover=runs/<previous run>.jsonl --scenes=2,3,4,5
  *                                     # resume the payments submitted but not recorded in a previous run (not paid again), then continue
  *   DEMO_PAUSE=1 npm run demo    # waits for Enter between scenes (for recording the video)
@@ -17,12 +18,14 @@ import { scene2 } from "./scene2.js";
 import { scene3 } from "./scene3.js";
 import { scene4 } from "./scene4.js";
 import { scene5 } from "./scene5.js";
+import { scene6 } from "./scene6.js";
 import { seed } from "./seed.js";
 import { log } from "../agents/src/log.js";
 import { pendingPaymentsFromLog, recoverPayments } from "./lib/recover.js";
 import { createWorld, type World } from "./lib/world.js";
 
-const SCENES: Record<string, (w: World) => Promise<void>> = { seed, "1": scene1, "2": scene2, "3": scene3, "4": scene4, "5": scene5 };
+// Scene 6 (a trusted creditor writes a false record) is run only when it is named in --scenes. It needs mock HSP.
+const SCENES: Record<string, (w: World) => Promise<void>> = { seed, "1": scene1, "2": scene2, "3": scene3, "4": scene4, "5": scene5, "6": scene6 };
 
 const arg = process.argv.find((a) => a.startsWith("--scenes="));
 const ALL = ["seed", "1", "2", "3", "4", "5"]; // execution order

@@ -5,10 +5,11 @@
  * The input schemas have the same shape as the real HSP MCP server (queried 2026-12-01).
  * The response shapes may differ from the real server (only the fields flow.ts uses are matched).
  *
- * - After submission the status moves over time: submitted → verified → included → safe → finalized.
+ * - After submission the status moves over time: submitted → verified → processing → included → safe → finalized.
  * - A quote expires after 5 minutes (error code 30043).
  * - failNextPayment() simulates a failed status.
  */
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { recoverTypedDataAddress, type Hex } from "viem";
 import {
   BaseHspClient,
@@ -103,6 +104,11 @@ export interface MockHspOptions {
   invalidAfterSafe?: boolean;
   /** From payment-safe on, queries fail with "gateway code 10003: payment timeout" (seen on the real server when the order expiry passed mid-payment) */
   timeoutAfterIncluded?: boolean;
+  /**
+   * Keeps submitted payments in this file. A real server still knows a payment in a later process; the mock's memory
+   * does not outlive its own. With this file, a scene run on its own can still look up the payments of an earlier run.
+   */
+  stateFile?: string;
   now?: () => number;
 }
 
@@ -115,10 +121,35 @@ export class MockHspClient extends BaseHspClient {
   private feeRaw: bigint;
   private invalidAfterSafe: boolean;
   private timeoutAfterIncluded: boolean;
+  private stateFile?: string;
   private now: () => number;
 
   constructor(opts: MockHspOptions = {}) {
     super();
+    this.stateFile = opts.stateFile;
+    if (this.stateFile && existsSync(this.stateFile)) {
+      for (const line of readFileSync(this.stateFile, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const f = JSON.parse(line);
+          this.flows.set(f.flowId, {
+            flowId: f.flowId,
+            paymentRequestId: f.paymentRequestId,
+            merchantName: f.merchantName,
+            payTo: f.payTo,
+            amountRaw: BigInt(f.amountRaw),
+            createdAt: f.submittedAt,
+            submittedAt: f.submittedAt,
+            txHash: f.txHash,
+            fail: Boolean(f.fail),
+            // Only what a lookup needs. The signed data of an earlier process is not kept.
+            quote: { cartHash: "", payer: f.payer, expiresAt: 0, typedData: {}, totalRaw: BigInt(f.totalRaw) },
+          });
+        } catch {
+          /* skip a broken line */
+        }
+      }
+    }
     this.stepMs = opts.stepMs ?? Number(process.env.MOCK_HSP_STEP_MS ?? 300);
     this.feeRaw = opts.feeRaw ?? 0n;
     this.invalidAfterSafe = opts.invalidAfterSafe ?? process.env.MOCK_HSP_INVALID_AFTER_SAFE === "1";
@@ -217,6 +248,8 @@ export class MockHspClient extends BaseHspClient {
           merchant_name: f.merchantName,
           pay_to: f.payTo,
           amount_raw: f.amountRaw.toString(),
+          // Same place as on the real server. The mock's fee is added on top of the order amount, so the payer bears it.
+          gas_fee_configs: [{ gas_fee_advanced: false, network: MOCK_NETWORK }],
           status: this.status(f) ?? "order-created",
         };
       }
@@ -296,6 +329,21 @@ export class MockHspClient extends BaseHspClient {
         f.txHash = `mock-tx-0x${rand(64)}`;
         f.fail = this.failNext;
         this.failNext = false;
+        if (this.stateFile) {
+          const kept = {
+            flowId: f.flowId,
+            paymentRequestId: f.paymentRequestId,
+            merchantName: f.merchantName,
+            payTo: f.payTo,
+            amountRaw: f.amountRaw.toString(),
+            payer: f.quote?.payer ?? "",
+            totalRaw: (f.quote?.totalRaw ?? f.amountRaw).toString(),
+            submittedAt: f.submittedAt,
+            txHash: f.txHash,
+            fail: f.fail,
+          };
+          appendFileSync(this.stateFile, JSON.stringify(kept) + "\n");
+        }
         return { flow_id: f.flowId, status: "payment-submitted", tx_hash: f.txHash };
       }
 
@@ -319,6 +367,10 @@ export class MockHspClient extends BaseHspClient {
           flow_id: f.flowId,
           payment_request_id: f.paymentRequestId,
           merchant_name: f.merchantName,
+          expected_merchant_name: a.expected_merchant_name,
+          // A different name is refused above, so a response always carries a verified attribution
+          attribution_verified: true,
+          network: MOCK_NETWORK,
           status: this.status(f) ?? "order-created",
           payer: f.quote?.payer ?? null,
           pay_to: f.payTo,

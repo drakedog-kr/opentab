@@ -1,6 +1,8 @@
 /**
  * Reads from and writes to the CreditLedger contract.
  */
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import {
   createPublicClient,
   createWalletClient,
@@ -107,6 +109,45 @@ export interface Iou {
 
 export const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+/** A payment a creditor recorded for an agent, as the contract emitted it (PrepaidRecorded or Repaid) */
+export interface PaymentRecord {
+  kind: "prepaid" | "repayment";
+  buyer: Address;
+  creditor: Address;
+  amountRaw: bigint;
+  /** Whether the contract counted it as on time. A prepayment always is */
+  onTime: boolean;
+  paymentRef: Hex;
+  /** For a repayment: the IOU it repaid and that IOU's guarantor (zero address when it had none) */
+  iouId?: bigint;
+  guarantor?: Address;
+  tx: Hex;
+  block: bigint;
+}
+
+/** Public RPCs refuse a wide block range in one log query (HSK testnet: 2,000 blocks pass, 10,000 do not) */
+const EVENT_CHUNK = 2000n;
+
+/**
+ * The block a ledger was deployed in: LEDGER_FROM_BLOCK, or the deployment record forge left behind.
+ * Event scans start here. undefined when neither is available.
+ */
+export function deployBlockOf(chainId: number, address: string): bigint | undefined {
+  if (process.env.LEDGER_FROM_BLOCK) return BigInt(process.env.LEDGER_FROM_BLOCK);
+  const dir = path.join("contracts", "broadcast", "Deploy.s.sol", String(chainId));
+  if (!existsSync(dir)) return undefined;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    try {
+      const run = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+      const r = (run.receipts ?? []).find((x: any) => x.contractAddress && sameAddr(x.contractAddress, address));
+      if (r) return BigInt(r.blockNumber);
+    } catch {
+      /* not a deployment record */
+    }
+  }
+  return undefined;
+}
+
 export class Ledger {
   private constructor(
     readonly rpcUrl: string,
@@ -114,6 +155,10 @@ export class Ledger {
     readonly chain: Chain,
     readonly pub: PublicClient,
   ) {}
+
+  /** Events read so far and the next block to read. Kept for the life of this object */
+  private scan?: { next: bigint; logs: any[] };
+  private scanning: Promise<unknown> = Promise.resolve();
 
   get chainId() {
     return this.chain.id;
@@ -205,6 +250,51 @@ export class Ledger {
   /** Current time on the chain (latest block timestamp) */
   async now(): Promise<bigint> {
     return (await this.pub.getBlock({ blockTag: "latest" })).timestamp;
+  }
+
+  /**
+   * Every event of this ledger, read from the deploy block on. The first call scans the whole range a chunk at a time;
+   * later calls read only the blocks added since. Calls are queued, so two readers never scan the same range twice.
+   */
+  events(): Promise<any[]> {
+    const run = this.scanning.then(async () => {
+      // No cached block number: a record written a moment ago must be in the scan
+      const latest = await this.pub.getBlockNumber({ cacheTime: 0 });
+      if (!this.scan) {
+        const from = this.isAnvil ? 0n : deployBlockOf(this.chainId, this.address);
+        if (from === undefined) {
+          throw new Error(`The deploy block of ledger ${this.address} is not known. Set LEDGER_FROM_BLOCK so that its events can be read.`);
+        }
+        this.scan = { next: from, logs: [] };
+      }
+      const scan = this.scan;
+      while (scan.next <= latest) {
+        const to = scan.next + EVENT_CHUNK - 1n < latest ? scan.next + EVENT_CHUNK - 1n : latest;
+        const part = await this.pub.getContractEvents({ address: this.address, abi: ledgerAbi, fromBlock: scan.next, toBlock: to });
+        scan.logs.push(...part);
+        scan.next = to + 1n;
+      }
+      return scan.logs;
+    });
+    this.scanning = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Every payment record on the ledger (prepayments and repayments), in the order they were written */
+  async paymentRecords(): Promise<PaymentRecord[]> {
+    const logs = await this.events();
+    const guarantorOf = new Map<string, Address>();
+    for (const l of logs) if (l.eventName === "IOUOpened") guarantorOf.set(String(l.args.iouId), l.args.guarantor as Address);
+    const out: PaymentRecord[] = [];
+    for (const l of logs) {
+      const base = { buyer: l.args.buyer as Address, creditor: l.args.creditor as Address, amountRaw: l.args.amount as bigint, paymentRef: l.args.paymentRef as Hex, tx: l.transactionHash as Hex, block: l.blockNumber as bigint };
+      if (l.eventName === "PrepaidRecorded") out.push({ kind: "prepaid", onTime: true, ...base });
+      else if (l.eventName === "Repaid") {
+        const iouId = l.args.iouId as bigint;
+        out.push({ kind: "repayment", onTime: Boolean(l.args.onTime), iouId, guarantor: guarantorOf.get(String(iouId)) ?? ZERO_ADDRESS, ...base });
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- Signing
