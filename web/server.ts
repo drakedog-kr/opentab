@@ -3,7 +3,8 @@
  *
  *   npm run web      # http://127.0.0.1:4300
  *
- * Whether an HSP payment was live or mock is told from the raw paymentRef text in the runs/*.jsonl logs.
+ * Whether an HSP payment was live or mock is told from the raw paymentRef text in the runs/*.jsonl logs
+ * and in docs/live-receipts.txt (the receipts of the published live runs).
  * A record whose raw text is not found is shown as "unverified" (nothing is made up).
  */
 import "dotenv/config";
@@ -12,11 +13,12 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { keccak256, toHex, type Address } from "viem";
-import { IOU_STATUS_LABEL, Ledger, ZERO_ADDRESS, sameAddr } from "../agents/src/ledger.js";
+import { IOU_STATUS_LABEL, Ledger, ZERO_ADDRESS, deployBlockOf, sameAddr } from "../agents/src/ledger.js";
+import { publishedRefSources } from "../scripts/lib/receipts.js";
 import { ledgerAbi } from "../agents/src/ledgerAbi.js";
 import { jsonSafe } from "../agents/src/log.js";
 import { AGGRESSIVE, CONSERVATIVE, creditLimit, meetsBar, type SellerPolicy, type Stats } from "../agents/src/policy.js";
-import { STATE_FILE, loadWallets } from "../agents/src/wallets.js";
+import { STATE_FILE, loadWallets, publishedAddresses, type RoleAddresses } from "../agents/src/wallets.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.WEB_PORT ?? 4300);
@@ -51,6 +53,8 @@ const refCache = new Map<string, { size: number; refs: Array<[string, string]> }
 /** Collects paymentRef hash -> raw text from runs/*.jsonl */
 function paymentRefs(): Map<string, string> {
   const map = new Map<string, string>();
+  // The receipts of the published live runs are tracked in the repository; everything else comes from the local run logs
+  for (const raw of publishedRefSources()) map.set(keccak256(toHex(raw)).toLowerCase(), raw);
   if (!existsSync("runs")) return map;
   // Every run log is read, not only the newest ones: an older live run must not lose its tags
   // just because later runs (tests included) wrote more log files.
@@ -114,17 +118,7 @@ let scan: { key: string; next: bigint; logs: any[] } | undefined;
 const blockTs = new Map<string, bigint>();
 
 function deployBlock(ledger: Ledger): bigint | undefined {
-  if (process.env.LEDGER_FROM_BLOCK) return BigInt(process.env.LEDGER_FROM_BLOCK);
-  // Find this ledger's deploy block in the deployment record forge left behind
-  const file = path.join("contracts", "broadcast", "Deploy.s.sol", String(ledger.chainId), "run-latest.json");
-  if (!existsSync(file)) return undefined;
-  try {
-    const run = JSON.parse(readFileSync(file, "utf8"));
-    const r = (run.receipts ?? []).find((x: any) => x.contractAddress && sameAddr(x.contractAddress, ledger.address));
-    return r ? BigInt(r.blockNumber) : undefined;
-  } catch {
-    return undefined;
-  }
+  return deployBlockOf(ledger.chainId, ledger.address);
 }
 
 async function scanEvents(ledger: Ledger): Promise<any[]> {
@@ -144,9 +138,20 @@ async function scanEvents(ledger: Ledger): Promise<any[]> {
   return scan.logs;
 }
 
+/** Who is who. From the keys in .env; without them, the public addresses of a chain with published ledgers. The view only reads. */
+function roleAddresses(ledger: Ledger): RoleAddresses {
+  try {
+    return loadWallets(ledger.isAnvil, ["DEPLOYER_KEY", "FAKE_SELLER_KEY"]);
+  } catch (e) {
+    const known = publishedAddresses(ledger.chainId);
+    if (!known) throw e;
+    return known;
+  }
+}
+
 async function buildState() {
   const ledger = await resolveLedger();
-  const w = loadWallets(ledger.isAnvil, ["DEPLOYER_KEY", "FAKE_SELLER_KEY"]);
+  const w = roleAddresses(ledger);
   const trusted = [w.conservative.address, w.aggressive.address];
   const names: Array<[string, string]> = [
     [w.A.address, "A"],

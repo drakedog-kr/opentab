@@ -4,7 +4,8 @@
  *   LEDGER_RPC_URL=... LEDGER_ADDRESS=... npm run audit
  *
  * For each prepayment, repayment and guarantor payment on the ledger it finds the receipt (the text behind the
- * paymentRef, kept in runs/*.jsonl), asks HSP for the payment with that flow_id, and compares payer, recipient,
+ * paymentRef, kept in runs/*.jsonl and, for the published live runs, in docs/live-receipts.txt), asks HSP for the
+ * payment with that flow_id, and compares payer, recipient,
  * amount and finality. Nothing is written, no key is used and no payment is made.
  *
  * Live receipts are checked against the HSP gateway. Mock receipts are checked against the mock's kept state
@@ -60,7 +61,7 @@ for (const l of await ledger.events()) {
 rows.sort((a, b) => (a.block < b.block ? -1 : a.block > b.block ? 1 : 0));
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-console.log(`\nAudit of ledger ${ledger.address} (${ledger.chain.name}). ${rows.length} payment record${rows.length === 1 ? "" : "s"}, ${receipts.length} receipt${receipts.length === 1 ? "" : "s"} in runs/\n`);
+console.log(`\nAudit of ledger ${ledger.address} (${ledger.chain.name}). ${rows.length} payment record${rows.length === 1 ? "" : "s"}, ${receipts.length} receipt${receipts.length === 1 ? "" : "s"} known (docs/live-receipts.txt and runs/)\n`);
 
 const out: unknown[] = [];
 let verified = 0;

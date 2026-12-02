@@ -25,7 +25,7 @@ Three properties define the design.
 - Code computes the approval decision, the limit and the score. The LLM only writes the negotiation sentences and the explanation of the reasons, and its output cannot change a decision.
 - HSP results are never made up. Live runs and mock runs are marked as distinct in the logs, on screen and in the README.
 - HSP tools are called according to the input schemas the server returns. Arguments are not guessed.
-- A human approves before each signature and before each submission (terminal prompt). Automatic approval exists only in mock mode.
+- A human approves before each payment signature, each payment submission and each guarantee signature (terminal prompt). Automatic approval exists only in mock mode.
 - Private keys live only in `.env` and are never committed. Only test-only wallets are used.
 - A human does the token approval and the wallet funding in advance. The agents do not do it on the human's behalf.
 
@@ -34,7 +34,7 @@ Three properties define the design.
 ### Common
 
 - Amounts are integers in USDC with 6 decimals. 1 USDC = 1_000_000. `MIN_AMOUNT = 1_000_000`.
-- The constructor argument `dayLength` (seconds) sets the length of one day: 86400 in production, shorter in demos (60 on a local chain, 900 in the live run).
+- The constructor argument `dayLength` (seconds) sets the length of one day: 86400 in production, shorter in demos (60 on a local chain, 900 in the live runs).
 - `GRACE_DAYS = 1`, `GUARANTOR_PAY_DAYS = 3`, `GUARANTEED_TERM_DAYS = 1`.
 - It holds no funds. There are no payable functions and no token transfers.
 - The party that writes a record (`msg.sender`) is the creditor, that is, the seller's wallet. Anyone can be a creditor. The party that queries chooses whether to trust a creditor.
@@ -158,7 +158,7 @@ The test token for payments in the organizers' guide is Circle's test USDC on Et
 
 ### Buyer agents (A, B)
 
-- A buyer requests a product, and accepts the conditions it receives or renegotiates, within the limits set by its owner.
+- A buyer requests a product, and accepts or declines the conditions it receives, within the limits set by its owner.
 - It signs the IOU terms with EIP-712. When it receives a guarantee request, it signs the guarantee after its owner approves.
 - It pays prepayments, repayments and guarantor payments through HSP.
 

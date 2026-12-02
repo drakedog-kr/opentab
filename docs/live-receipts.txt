@@ -1,0 +1,33 @@
+# Receipts of the eleven live HSP payments recorded on the two live ledgers (HSK Chain testnet).
+# A receipt is the text behind a paymentRef: paymentRef = keccak256("hsp:<mode>:<flow_id>").
+# Presenting a receipt proves nothing by itself. HSP's own record of the payment decides (payer, recipient, amount, finality).
+# `npm run audit` and the ledger view read this file in addition to the local run logs in runs/.
+
+# First live run, 2026-12-01, ledger 0x60256489f1b4Ba51266E1D71F482BfA0Fb435259
+hsp:live:95d7412e-34df-4f57-b076-4153a4da3533
+hsp:live:4ea8beda-1de3-4dde-b15c-c3cb870f5ae0
+hsp:live:97f75a1a-2d1d-468b-8310-e51663231d51
+hsp:live:86b1fef0-9737-4d7a-b188-db9ccad11e03
+hsp:live:01f81801-7fbc-4b0b-8198-9b5bc975b49c
+hsp:live:8b99b3bd-96c4-416f-9284-ae8c65df060e
+
+# Second live run, 2026-12-03 Korea time (2026-12-02 UTC), ledger 0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f
+hsp:live:fc55141b-d9ff-478e-85d5-bc31bf3335e0
+hsp:live:38c8f304-9c34-48ff-a051-4832bd87e814
+hsp:live:4f635c21-8ced-46fa-a671-1ba52388f65c
+hsp:live:b0636d8d-edd2-4a51-a8ea-69ae973211fd
+hsp:live:bd0eaed0-e68c-4076-8434-eebd41744144
+
+# Not receipts: the source strings of the ten records the fake seller wrote on purpose in scene 2 of the two runs.
+# No HSP payment exists for them. They are listed only so that the ledger view can tag those records "no HSP"
+# instead of "unverified". The audit ignores these lines.
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796130996600:1
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796131001719:2
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796131005024:3
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796131008672:4
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796131013704:5
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796228492696:1
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796228497209:2
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796228500600:3
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796228505137:4
+fake:no-hsp-payment:0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33:1796228508536:5

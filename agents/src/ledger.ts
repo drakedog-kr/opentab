@@ -129,11 +129,23 @@ export interface PaymentRecord {
 const EVENT_CHUNK = 2000n;
 
 /**
- * The block a ledger was deployed in: LEDGER_FROM_BLOCK, or the deployment record forge left behind.
+ * The block a ledger was deployed in: LEDGER_FROM_BLOCK, the list of published ledgers (contracts/deployments.json),
+ * or the deployment record forge left behind.
  * Event scans start here. undefined when neither is available.
  */
 export function deployBlockOf(chainId: number, address: string): bigint | undefined {
   if (process.env.LEDGER_FROM_BLOCK) return BigInt(process.env.LEDGER_FROM_BLOCK);
+  // The published ledgers are listed in a tracked file, so a fresh clone can read them too
+  const known = path.join("contracts", "deployments.json");
+  if (existsSync(known)) {
+    try {
+      const byAddress = JSON.parse(readFileSync(known, "utf8"))[String(chainId)]?.ledgers ?? {};
+      const hit = Object.entries(byAddress).find(([a]) => sameAddr(a, address));
+      if (hit) return BigInt(hit[1] as number);
+    } catch {
+      /* fall through to the deployment records */
+    }
+  }
   const dir = path.join("contracts", "broadcast", "Deploy.s.sol", String(chainId));
   if (!existsSync(dir)) return undefined;
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
