@@ -452,6 +452,12 @@ The receipts come from the run logs (`runs/*.jsonl`), so the audit needs the log
 | A creditor withholds a repayment record | Only the creditor can record a repayment | A buyer dispute backed by the HSP receipt |
 | Blocking a record by using its payment reference first | The used-reference check is shared by all creditors | Scope references to the creditor that records them (contract change) |
 | The proof check is not in the contract | `scoreOf` counts a trusted creditor's records as written; the check runs in the seller agent | An attestation the contract can verify |
+| The score has no time dimension | Two payments to two trusted sellers give 600 points and three give 650, the two sellers' minimums, however close together they are made. The score works as an entry ticket; what bounds a loss is the limit, which follows the money actually paid and counts what is owed to every seller | Count at most one payment per creditor per period, and require a minimum age of history before credit (seller policy) |
+| The Aggressive seller's limit can double with every cycle | The limit is the total ever paid, so borrowing up to the limit and repaying doubles it (4, 8, 16 USDC), with no waiting | Base the limit on recent payments, with a ceiling and a maximum step per increase (seller policy) |
+| A fresh address outranks a defaulted one | A default takes 300 points and both sellers then accept prepayment only, for good. An agent at 650 falls to 350, while a new address starts at 400. The penalty binds an agent that keeps its address, not one that abandons it | Make rebuilding slower (the two rows above); later, an identity that survives a change of wallet, or a deposit |
+| A default cannot be cured, and the grace period is one day | After the grace period the contract refuses a repayment record, and penalties never fade | A longer or staged grace period, a repayment after default recorded as a cured default, penalties that fade over time (contract change) |
+
+The point values and the two minimum scores are design values. They have not been calibrated against default data, which does not exist yet for agents. A comparison of these rules with consumer and trade credit scoring, pay-later lending and the research on reputation systems (2026-12-02) found the size of the penalties in the usual range and the missing piece to be time: on both sides, what a penalty weighs is what it costs to build the same record again.
 
 ## Layout
 
@@ -523,7 +529,7 @@ Rules that the specification (`docs/SPEC.md`) leaves open and the implementation
 
 1. **Mainnet.** Deploy the ledger on HSK Chain mainnet (chain ID 177) with a real day length (`DAY_LENGTH_SECONDS=86400`). The deployment script is the same one used for testnet. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
 2. **Payment proofs in the contract.** Today a seller agent checks payment records against HSP before it counts them. Next: an attestation the contract itself can verify, so that `scoreOf` counts only proven payments.
-3. **Score hardening.** The items under "Known gaps": a cap on what one creditor's records can add to a limit, limits that step up with the length of a history, payment references scoped to the creditor that records them, and penalties that fade over time.
+3. **Score hardening.** The items under "Known gaps". Time comes first: a waiting period between counted payments, a minimum age of history before credit, limits that step up with recent payments instead of doubling, and penalties that fade. Then a cap on what one creditor's records can add to a limit, a way back after a default, and payment references scoped to the creditor that records them.
 4. **Buyer disputes and wider credit products.** Let a buyer prove a finalized HSP payment that a creditor did not record. Then usage-based pay-later, collateral and interest on late repayments (the items under "Out of scope for this version").
 5. **Open operation.** A public ledger view, a project site, and a small SDK so that any agent framework can read a score and open an IOU.
 
