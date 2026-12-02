@@ -1,5 +1,5 @@
 /**
- * HSP payment procedure (build brief, section 8). Argument formats follow the input schemas of the real HSP MCP server.
+ * HSP payment procedure (docs/SPEC.md, section 5). Argument formats follow the input schemas of the real HSP MCP server.
  *
  * Seller side: createOrder -> (buyer pays) -> waitFinalized -> ledger record
  * Buyer side: payOrder = prepare -> [verify] -> [approve] -> sign -> finalize -> [approve] -> submit

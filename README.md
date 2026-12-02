@@ -5,12 +5,32 @@
   </picture>
 </h1>
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=ibBacvBXQJ4"><b>Demo video</b></a> ·
+  <a href="https://dorahacks.io/build/52896">DoraHacks build</a> ·
+  <a href="https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259">Ledger on HSK Chain testnet</a>
+</p>
+
 A shared credit ledger that lets AI agents trade on credit (pay later), and the seller and buyer agents that use it.
 
 Entry for HSK Chain Horizon Hackathon · Seoul, Track 2 (Agent Payments & A2A Settlement).
 
+**Status (Dec 2, 2026).** The whole scenario has run end to end against the live HSP server. Six real HSP payments (USDC on Ethereum Sepolia) were finalized and recorded on the ledger on HSK Chain testnet, and every score and decision matched the expected values. A read-only audit checks all six against HSP's own payment records. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer.
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=ibBacvBXQJ4"><img src="docs/demo-video.png" alt="Scene 5 of the demo video: A guarantees B, B defaults, A pays through HSP" width="820"></a>
+  <br>
+  <sub>From the demo video (1 min 47 s), rendered from the log of the live run. Click to watch.</sub>
+</p>
+
+## What it is
+
 The ledger contract records completed payments, IOUs, late repayments, defaults and guarantees, and computes a credit score (0–1000) for each agent.
 A seller agent uses that score and its own policy to set a credit limit and a term. Real money moves through HSP (HashKey Settlement Platform); the ledger never holds funds.
+
+<p align="center">
+  <img src="docs/overview.png" alt="Buyer agent and seller agent settle through HSP; the CreditLedger contract on HashKey Chain records payments, IOUs, defaults and guarantees and computes a credit score" width="820">
+</p>
 
 ## Three things that are different
 
@@ -31,6 +51,30 @@ The track asks for agent-to-agent payments through HSP: the Payment Agent takes 
 | Wallet signature | The buyer agent signs the EIP-712 data HSP returned, unchanged, after a human approves the pay-to address, the payer address and the amount |
 | HSP's Gateway verifies and executes the payment | `submit_payment`. The Gateway broadcasts the transfer (EIP-3009); the buyer only signs |
 | A2A settlement | The seller agent confirms finality and writes the payment to the ledger on HSK Chain. Credit itself is also agent to agent: the IOU terms are signed by the buyer agent (and the guarantor agent) and verified by the contract |
+
+One pay-later request and one payment, step by step:
+
+```mermaid
+sequenceDiagram
+    participant B as Buyer agent
+    participant S as Seller agent
+    participant H as HSP
+    participant L as CreditLedger on HSK Chain
+
+    B->>S: Request to pay later, with payment receipts
+    S->>L: Read the buyer's records (statsOf)
+    S->>H: Check other creditors' records against HSP
+    S-->>B: Decision computed by code (limit and term, or prepay)
+    B->>S: IOU terms signed with EIP-712
+    S->>L: openIOU
+    Note over B,L: Later, the buyer repays. A prepayment and a guarantor payment follow the same steps.
+    S->>H: create_order (payment terms)
+    B->>H: prepare_payment
+    Note over B: A human approves, the wallet signs (EIP-3009)
+    B->>H: finalize_payment, then submit_payment
+    H-->>S: payment-finalized
+    S->>L: recordRepayment
+```
 
 ## Demo scenario
 
@@ -62,7 +106,7 @@ One more scene is not part of the default run: in scene 6 a trusted creditor's w
 | Seed + scenes 1–5, **HSK testnet** + **live HSP** | Ran (2026-12-01). All six real payments were finalized and recorded on the ledger. Every score and decision matched the expected values. The run stopped once in scene 1 and was resumed to the end (see "Payments in the demo scenario" below) |
 | HSP Agentic Payment guide (revision 2026-10-30) | Checked rule by rule on 2026-12-02 (see "Conformance with the HSP Agentic Payment guide"). The changes that check produced (status table, balance check before signing, pending notice, result report) are covered by tests against **mock HSP** and by a read-only balance read on Sepolia. They have **not** been run against live HSP: the six live payments were made on 2026-12-01 with the code as it was before these changes |
 | Payment proofs (a seller checks other creditors' payment records against HSP) | Added 2026-12-02. Covered by tests with **mock HSP**: unit tests, scene 6, and the scenes run as separate processes. Checked read-only against the **live** ledger: `npm run audit` verified all six live payments against the HSP gateway and none of the five fake seller records. It has not been part of a live credit assessment, because the live run predates it |
-| HSK testnet deployment | Two ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and the ledger for the live HSP run |
+| HSK testnet deployment | Two ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and the ledger for the live HSP run. The source of both is verified on the explorer (2026-12-02) |
 | Mainnet deployment | Not deployed (only if selected for the demo; the script is ready) |
 
 ## What is live and what is mock
@@ -143,6 +187,12 @@ npm run web
 
 http://127.0.0.1:4300 shows each agent's scores (seller-view and all-records), total paid, outstanding balance, the list of IOUs and recent events.
 
+This is the view on the ledger of the live run (2026-12-01): six payments tagged `HSP live`, and the five records the fake seller wrote in scene 2 tagged `no HSP`.
+
+<p align="center">
+  <img src="docs/ledger-view.png" alt="Ledger view after the live run: agent A at 620 points, agent B at 200 (seller-view) and 400 (all records), two IOUs and the list of recent events" width="720">
+</p>
+
 Scenes can also be run one at a time (with `LEDGER_RPC_URL` set).
 
 ```bash
@@ -196,9 +246,11 @@ For mainnet, the same script is used with `--rpc-url hsk_mainnet` and `DAY_LENGT
 
 | Network | Address | Explorer |
 | --- | --- | --- |
-| HSK testnet (chain ID 133), rehearsal | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e |
-| HSK testnet (chain ID 133), live HSP run | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (one day = 900 seconds) | https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259 |
+| HSK testnet (chain ID 133), rehearsal | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | [verified source](https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e?tab=contract) |
+| HSK testnet (chain ID 133), live HSP run | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259) · [verified source](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259?tab=contract) |
 | HSK mainnet (chain ID 177) | Not deployed | https://hsk.blockscout.com |
+
+The source of both testnet ledgers is verified on the explorer (compiler 0.8.28, optimizer on, 200 runs, EVM version paris). The explorer reports a partial match: the deployed code is identical, and only the metadata hash differs, because the comments in the source were translated to English after deployment.
 
 The rehearsal ledger was deployed with a 60-second day (deployment transaction `0x7ac8dd58cedc649f71559360cd3b7b5e5a53280295fe268a43b7f142ee53edcc`, block 36464778).
 The six payment records on it are **mock HSP payments** (the `paymentRef` source strings are `hsp:mock:…`). The five fake seller records were posted on purpose in scene 2.
@@ -215,7 +267,7 @@ Live HSP payments are not mixed into that ledger; they are recorded on a separat
 | flow_id | `20d84d4b-bfd1-459e-8852-ac69d09e3a35` |
 | payment_request_id | `PAY-mx4i975e-e2fef443` |
 | Network | Ethereum Sepolia (USDC, eip3009) |
-| Transaction hash | `0x978b2eb2743e87a3b74aa34765682649108a0935e4e23d3020ac8439ffd5fcd4` |
+| Transaction hash | [`0x978b2eb2743e87a3b74aa34765682649108a0935e4e23d3020ac8439ffd5fcd4`](https://sepolia.etherscan.io/tx/0x978b2eb2743e87a3b74aa34765682649108a0935e4e23d3020ac8439ffd5fcd4) |
 | Amount paid | 1.000101 USDC (1 USD, HSP rate 0.9999) |
 | HSP status | `payment-submitted` right after submission, `payment-included` 27 seconds later, `payment-safe` after about 3 minutes 9 seconds |
 
@@ -261,7 +313,7 @@ This error is not the `payment-timeout` status. The HSP guide lists `payment-tim
 
 ### How payment finality is confirmed
 
-The default behaviour follows the build brief (`BUILD_BRIEF.md`). The seller records on the ledger only when the MCP tool `query_payment` returns `payment-finalized`. When the errors above occur, it reports that finality could not be confirmed and stops. Because of those errors, live payments cannot currently be recorded with the default behaviour on the HSP test server.
+The default behaviour follows the specification (`docs/SPEC.md`). The seller records on the ledger only when the MCP tool `query_payment` returns `payment-finalized`. When the errors above occur, it reports that finality could not be confirmed and stops. Because of those errors, live payments cannot currently be recorded with the default behaviour on the HSP test server.
 
 The fallback is off by default and is enabled with `HSP_FINALITY_FALLBACK` in `.env`. It is used only when `query_payment` returns an order lookup error (30001 `payment invalid`, or `payment timeout`). Both values can be given, separated by a comma, and every check that is given must pass before anything is recorded.
 
@@ -288,19 +340,19 @@ These are the six payments made through the live HSP server (2026-12-01, ledger 
 
 | Scene | Payment | flow_id | Payment transaction (Ethereum Sepolia) | Ledger record transaction (HSK testnet) |
 | --- | --- | --- | --- | --- |
-| Seed | A → Conservative, prepayment, 2 USDC | `95d7412e-34df-4f57-b076-4153a4da3533` | `0x2109362fa07d7c05eb06871aeb9cc29634cc7dae9254b5262ed873978efde97b` | `0x1dc23fa7ca999b0e66ad051145048b1101f597d4c0f4adda30287def9c4347c2` |
-| Seed | A → Conservative, prepayment, 2 USDC | `4ea8beda-1de3-4dde-b15c-c3cb870f5ae0` | `0x0477afb763b0206f3735c55768707ece4d0145ce83ce99ea78533614620d0098` | `0x5e108aac1f6e87a20687f39e29d30732bca4eb1b564058e0b1e1d448863e6568` |
-| Seed | A → Aggressive, prepayment, 2 USDC | `97f75a1a-2d1d-468b-8310-e51663231d51` | `0xd58dca61901776c508fa4bdb4bba59a907a2fc9a6f9bc24bae9e90ae2841a9fd` | `0x50732f1b9ee4bc53df1df8ec4387a047ccc7980c4b8fb3a1e93788dafb9cb5f9` |
-| 1 | B → Conservative, prepayment, 2 USDC | `86b1fef0-9737-4d7a-b188-db9ccad11e03` | `0x038190b0ca00070cac3c65b696d2bd67ac014c8cc6936a7977e80158c00b5325` | `0x133e8402aa76a01dbe3fbaee4e34894b5ad9a67344d3296cc0ad95142278c5cd` |
-| 4 | A → Conservative, repayment, 2 USDC (IOU #1) | `01f81801-7fbc-4b0b-8198-9b5bc975b49c` | `0xe055eae64fae11b64823a4e7dbacf16383d8470fc04c6e9b7318b15600786d1f` | `0xecbbbad42c173a4b44c7eb1d4e4edfac62b6b6e927542ef94fca3ef3e1d968ff` |
-| 5 | A → Conservative, guarantor payment, 2 USDC (IOU #2) | `8b99b3bd-96c4-416f-9284-ae8c65df060e` | `0xbbde6e49026030244c2cde489f89dd2e887a8014f39198105c57f04fd256fdf7` | `0xa71abc1223b861f2045d0f07a7de4e7edcd505f2162818099a8c1ce5454859db` |
+| Seed | A → Conservative, prepayment, 2 USDC | `95d7412e-34df-4f57-b076-4153a4da3533` | [`0x2109…e97b`](https://sepolia.etherscan.io/tx/0x2109362fa07d7c05eb06871aeb9cc29634cc7dae9254b5262ed873978efde97b) | [`0x1dc2…47c2`](https://testnet-explorer.hskchain.net/tx/0x1dc23fa7ca999b0e66ad051145048b1101f597d4c0f4adda30287def9c4347c2) |
+| Seed | A → Conservative, prepayment, 2 USDC | `4ea8beda-1de3-4dde-b15c-c3cb870f5ae0` | [`0x0477…0098`](https://sepolia.etherscan.io/tx/0x0477afb763b0206f3735c55768707ece4d0145ce83ce99ea78533614620d0098) | [`0x5e10…6568`](https://testnet-explorer.hskchain.net/tx/0x5e108aac1f6e87a20687f39e29d30732bca4eb1b564058e0b1e1d448863e6568) |
+| Seed | A → Aggressive, prepayment, 2 USDC | `97f75a1a-2d1d-468b-8310-e51663231d51` | [`0xd58d…a9fd`](https://sepolia.etherscan.io/tx/0xd58dca61901776c508fa4bdb4bba59a907a2fc9a6f9bc24bae9e90ae2841a9fd) | [`0x5073…b5f9`](https://testnet-explorer.hskchain.net/tx/0x50732f1b9ee4bc53df1df8ec4387a047ccc7980c4b8fb3a1e93788dafb9cb5f9) |
+| 1 | B → Conservative, prepayment, 2 USDC | `86b1fef0-9737-4d7a-b188-db9ccad11e03` | [`0x0381…5325`](https://sepolia.etherscan.io/tx/0x038190b0ca00070cac3c65b696d2bd67ac014c8cc6936a7977e80158c00b5325) | [`0x133e…c5cd`](https://testnet-explorer.hskchain.net/tx/0x133e8402aa76a01dbe3fbaee4e34894b5ad9a67344d3296cc0ad95142278c5cd) |
+| 4 | A → Conservative, repayment, 2 USDC (IOU #1) | `01f81801-7fbc-4b0b-8198-9b5bc975b49c` | [`0xe055…6d1f`](https://sepolia.etherscan.io/tx/0xe055eae64fae11b64823a4e7dbacf16383d8470fc04c6e9b7318b15600786d1f) | [`0xecbb…68ff`](https://testnet-explorer.hskchain.net/tx/0xecbbbad42c173a4b44c7eb1d4e4edfac62b6b6e927542ef94fca3ef3e1d968ff) |
+| 5 | A → Conservative, guarantor payment, 2 USDC (IOU #2) | `8b99b3bd-96c4-416f-9284-ae8c65df060e` | [`0xbbde…fdf7`](https://sepolia.etherscan.io/tx/0xbbde6e49026030244c2cde489f89dd2e887a8014f39198105c57f04fd256fdf7) | [`0xa71a…59db`](https://testnet-explorer.hskchain.net/tx/0xa71abc1223b861f2045d0f07a7de4e7edcd505f2162818099a8c1ce5454859db) |
 
 Finality of all six was confirmed through the fallback (`hsp-gateway+onchain`). A record was written only when the HSP gateway's payment record said `payment-finalized` and, on Sepolia, the transaction had succeeded and was at or below the finalized block.
 
 - Five payments: `query_payment` reported up to `payment-safe`, then returned 30001 (`payment invalid`) from the moment of finality.
 - The one payment in scene 1: `query_payment` reported up to `payment-included`, then returned `payment timeout` (see "Querying an order past its expiry" above). The code at that time stopped on this error. After the fix, the payment was resumed with `--recover`, without paying again, and recorded. That is why there are two run logs (seed to the scene 1 submission, and the resume to scene 5).
 
-Values read directly from the ledger after the run: A has a seller-view score of 620 and an all-records score of 620; B has a seller-view score of 200 and an all-records score of 400; the outstanding balance of both is 0. IOU #1 is repaid and IOU #2 was paid by the guarantor. All six `paymentRef` values above are marked as used. These match the expected values in the build brief.
+Values read directly from the ledger after the run: A has a seller-view score of 620 and an all-records score of 620; B has a seller-view score of 200 and an all-records score of 400; the outstanding balance of both is 0. IOU #1 is repaid and IOU #2 was paid by the guarantor. All six `paymentRef` values above are marked as used. These match the expected values in the specification.
 
 ## Conformance with the HSP Agentic Payment guide
 
@@ -419,6 +471,7 @@ agents/src/hsp/flow.ts           payment flow (order, prepare, approve, sign, su
 agents/src/llm.ts                negotiation sentence and explanation (not involved in decisions)
 scripts/                         seed, scene1–6, demo, audit (read-only check of a ledger against HSP)
 web/                             ledger view (read-only)
+docs/SPEC.md                     specification: contract, assessment rules, HSP procedure, demo scenario
 docs/brand/                      logo (symbol as SVG, lockup and icon as PNG)
 reference/credit_sim.py          reference simulation
 ```
@@ -449,7 +502,7 @@ The three bonus terms count only records from the creditor list passed by the re
 
 ### Decided during implementation
 
-Rules that the build brief does not specify and the implementation settled.
+Rules that the specification (`docs/SPEC.md`) leaves open and the implementation settled.
 
 - An IOU past its grace period cannot be recorded as repaid; it can only be marked as defaulted. The same holds for a guarantor payment after the guarantor's deadline.
 - The term of a guaranteed IOU (1 day) is enforced by the contract.
@@ -471,9 +524,13 @@ Rules that the build brief does not specify and the implementation settled.
 1. **Mainnet.** Deploy the ledger on HSK Chain mainnet (chain ID 177) with a real day length (`DAY_LENGTH_SECONDS=86400`). The deployment script is the same one used for testnet. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
 2. **Payment proofs in the contract.** Today a seller agent checks payment records against HSP before it counts them. Next: an attestation the contract itself can verify, so that `scoreOf` counts only proven payments.
 3. **Score hardening.** The items under "Known gaps": a cap on what one creditor's records can add to a limit, limits that step up with the length of a history, payment references scoped to the creditor that records them, and penalties that fade over time.
-4. **Wider credit products.** Usage-based pay-later, collateral, interest on late repayments and buyer disputes (the items under "Out of scope for this version").
-5. **Open operation.** Verified contract source on the explorer, a public ledger view, and a project site.
+4. **Buyer disputes and wider credit products.** Let a buyer prove a finalized HSP payment that a creditor did not record. Then usage-based pay-later, collateral and interest on late repayments (the items under "Out of scope for this version").
+5. **Open operation.** A public ledger view, a project site, and a small SDK so that any agent framework can read a score and open an IOU.
 
 ## Development tooling
 
 An AI coding tool (Claude Code) was used for the implementation.
+
+## License
+
+MIT. See `LICENSE`.
