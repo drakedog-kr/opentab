@@ -207,7 +207,7 @@ npx tsx scripts/scene1.ts
 
 1. Copy `.env.example` to `.env` and put in keys of **test-only wallets**. Keys live only in `.env`.
 2. The two seller wallets, the fake seller wallet and the deployer wallet need HSK testnet gas. The buyer wallets send no transactions to the ledger; they only sign.
-3. A human funds the buyer wallets with test USDC for payments in advance (A at least 11 USDC, B at least 3 USDC; an order is a USD amount and the token amount follows HSP's rate, so in the live run a 2 USD order cost 2.0002–2.0006 USDC) and takes care of any token approval. The agents do not do this.
+3. A human funds the buyer wallets with test USDC for payments in advance (A at least 11 USDC, B at least 3 USDC; an order is a USD amount and the token amount follows HSP's rate, so in the live run a 2 USD order cost 2.0002–2.0006 USDC) and takes care of any token approval. The agents do not do this. With less test USDC, `BASIC_PRICE_USDC` sets the price of the Basic report (default 2, minimum 1) and scales every amount in the scenario with it.
 4. Deploy the ledger and put its address in `LEDGER_ADDRESS` in `.env`.
 
 ```bash

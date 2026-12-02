@@ -3,7 +3,6 @@
  * Result: B at 200 points, A at 620 points. A loses eligibility with Conservative and keeps it with Aggressive.
  */
 import { banner } from "../agents/src/log.js";
-import { USDC } from "../agents/src/policy.js";
 import { BASIC, isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function scene5(w: World) {
@@ -17,8 +16,8 @@ export async function scene5(w: World) {
     kind: "guarantee_approve",
     score: 500,
     guarantorScore: 700,
-    guarantorLimit: 4n * USDC,
-    guarantorAvailable: 2n * USDC,
+    guarantorLimit: 2n * BASIC,
+    guarantorAvailable: BASIC,
     termDays: 1,
   });
   const credit = await w.B.acceptCredit(w.refs.conservative, q, guarantor);
@@ -38,7 +37,7 @@ export async function scene5(w: World) {
 
   // Afterwards: A loses eligibility with Conservative and keeps it with Aggressive. B, with a default on record, can only prepay.
   w.expectDecision(await w.A.requestCredit(w.refs.conservative, "basic"), { kind: "reject_score", score: 620 });
-  w.expectDecision(await w.A.requestCredit(w.refs.aggressive, "basic"), { kind: "approve", score: 620, limit: 8n * USDC, termDays: 7 });
+  w.expectDecision(await w.A.requestCredit(w.refs.aggressive, "basic"), { kind: "approve", score: 620, limit: 4n * BASIC, termDays: 7 });
   w.expectDecision(await w.B.requestCredit(w.refs.aggressive, "basic"), { kind: "reject_default", score: 200 });
 }
 

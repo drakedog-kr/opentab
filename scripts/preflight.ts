@@ -10,7 +10,8 @@
 import "dotenv/config";
 import { createPublicClient, erc20Abi, formatEther, http, type Address } from "viem";
 import { DEFAULT_HSP_URL, HspBlockedError, LiveHspClient, checkHealth, selectPayToken } from "../agents/src/hsp/index.js";
-import { formatUsdc, USDC } from "../agents/src/policy.js";
+import { formatUsdc } from "../agents/src/policy.js";
+import { BASIC } from "./lib/world.js";
 import { loadWallets } from "../agents/src/wallets.js";
 
 const HSK_TESTNET_RPC = "https://testnet.hsk.xyz";
@@ -26,7 +27,7 @@ const GAS_NEED: Record<string, { gas: bigint; why: string }> = {
   aggressive: { gas: 150_000n, why: "1 prepayment" },
   fake: { gas: 700_000n, why: "5 fake records" },
 };
-const USDC_NEED = { A: 10n * USDC, B: 2n * USDC };
+const USDC_NEED = { A: 5n * BASIC, B: BASIC };
 
 let problems = 0;
 const ok = (b: boolean) => {

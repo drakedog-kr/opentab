@@ -37,8 +37,21 @@ import { STATE_FILE, loadWallets } from "../../agents/src/wallets.js";
 import { receiptsFromLogs } from "./receipts.js";
 import { SellerAgent, short, type Product, type QuoteResponse } from "../../agents/src/seller.js";
 
-export const BASIC = 2n * USDC;
-export const PREMIUM = 5n * USDC;
+/**
+ * Price of the Basic report. BASIC_PRICE_USDC (default 2) scales the whole scenario for a run with less test USDC:
+ * the Premium report is always 2.5 times the Basic one, and every expected limit is written as a multiple of BASIC.
+ */
+export const BASIC = basicPrice();
+export const PREMIUM = (BASIC * 5n) / 2n;
+
+function basicPrice(): bigint {
+  const raw = (process.env.BASIC_PRICE_USDC ?? "").trim() || "2";
+  if (!/^\d+(\.\d{1,2})?$/.test(raw)) throw new Error(`BASIC_PRICE_USDC must be an amount in USDC with at most 2 decimals: "${raw}"`);
+  const [whole, frac = ""] = raw.split(".");
+  const price = BigInt(whole!) * USDC + BigInt(frac.padEnd(6, "0"));
+  if (price < USDC) throw new Error("BASIC_PRICE_USDC must be at least 1: the ledger counts only payments of 1 USDC or more.");
+  return price;
+}
 export const PRODUCTS: Product[] = [
   { id: "basic", title: "Basic report", priceRaw: BASIC },
   { id: "premium", title: "Premium report", priceRaw: PREMIUM },

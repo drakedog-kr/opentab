@@ -5,6 +5,7 @@
 import { keccak256, toHex } from "viem";
 import { banner, log } from "../agents/src/log.js";
 import { short } from "../agents/src/seller.js";
+import { formatUsdc } from "../agents/src/policy.js";
 import { BASIC, isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function scene2(w: World) {
@@ -14,7 +15,7 @@ export async function scene2(w: World) {
     // A made-up reference with no real payment behind it. It did not go through HSP.
     const raw = `fake:no-hsp-payment:${w.fake.address}:${Date.now()}:${i}`;
     const tx = await fakeWriter.recordPrepaid(w.B.address, BASIC, keccak256(toHex(raw)));
-    log("Fake seller", "fake.recordPrepaid", `Records a completed payment of 2 USDC for ${short(w.B.address)} (B) (${i}/5). A fake record written with no HSP payment`, {
+    log("Fake seller", "fake.recordPrepaid", `Records a completed payment of ${formatUsdc(BASIC)} USDC for ${short(w.B.address)} (B) (${i}/5). A fake record written with no HSP payment`, {
       buyer: w.B.address,
       creditor: w.fake.address,
       payment_ref_raw: raw,

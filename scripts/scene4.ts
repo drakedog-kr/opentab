@@ -4,13 +4,13 @@
  */
 import { banner, log } from "../agents/src/log.js";
 import { sameAddr } from "../agents/src/ledger.js";
-import { USDC, formatUsdc } from "../agents/src/policy.js";
-import { isMain, runStandalone, type World } from "./lib/world.js";
+import { formatUsdc } from "../agents/src/policy.js";
+import { BASIC, isMain, runStandalone, type World } from "./lib/world.js";
 
 export async function scene4(w: World) {
   banner("Scene 4: The credit limit is judged against the total outstanding balance. Then an on-time repayment");
   const q = await w.A.requestCredit(w.refs.aggressive, "premium");
-  w.expectDecision(q, { kind: "reduced", offered: 4n * USDC, limit: 6n * USDC, outstanding: 2n * USDC });
+  w.expectDecision(q, { kind: "reduced", offered: 2n * BASIC, limit: 3n * BASIC, outstanding: BASIC });
   if (q.decision.kind === "reduced") {
     log(w.A.actor, "buyer.decline", `The reduced offer of ${formatUsdc(q.decision.offered)} USDC is below the Premium report price of ${formatUsdc(BigInt(q.priceRaw))} USDC, so it is not accepted. The existing IOU is repaid first`, {
       offered_raw: q.decision.offered,
