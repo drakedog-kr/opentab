@@ -364,7 +364,7 @@ Values read directly from the ledger after the run: A has a seller-view score of
 
 ### Second live run (2026-12-03)
 
-The scenario was run a second time against the live HSP server, on a new ledger (`0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f`) and with the code as it stands after the changes of December 2. It started late on December 2 Korea time, and its payments were made between 00:36 and 01:40 on December 3 Korea time, which is still December 2 in UTC, the date the explorers show. The buyers' wallets held about 5 and 2 test USDC, so the run used `BASIC_PRICE_USDC=1`, which halves every amount, and ended after scene 4: the guarantee in scene 5 would have needed a fifth payment from A. Each `paymentRef` is again `keccak256("hsp:live:<flow_id>")`.
+The scenario was run a second time against the live HSP server, on a new ledger (`0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f`) and with the code as it stands after the changes of December 2. It started late on December 2 Korea time, and its payments were made between 00:36 and 01:40 on December 3 Korea time, which is still December 2 in UTC, the date the explorers show. The buyers' wallets held about 5 and 2 test USDC, so the run used `BASIC_PRICE_USDC=1`, which halves every amount, and ended after scene 4: the guarantee in scene 5 would have needed a fifth payment from A. Since this run, the only code change is how the read-only tools (the audit and the ledger view) find a published ledger's deployment block, wallets and receipts. Each `paymentRef` is again `keccak256("hsp:live:<flow_id>")`.
 
 | Scene | Payment | flow_id | Payment transaction (Ethereum Sepolia) | Ledger record transaction (HSK testnet) |
 | --- | --- | --- | --- | --- |
