@@ -525,6 +525,18 @@ Rules that the specification (`docs/SPEC.md`) leaves open and the implementation
 - Buyer disputes
 - Private transaction amounts
 
+## Business model (planned)
+
+Nothing is charged in this version, and no price is set. The plan:
+
+| What | Who pays | For what |
+| --- | --- | --- |
+| The ledger | Nobody | Reading and writing records stays free and open. Its value comes from everyone using it |
+| A fee per tab | The seller | A small fee each time an IOU is opened through OpenTab's credit check: the proof against HSP, the limit across all sellers, and following the due date. A seller can also run that check itself with the code in this repository |
+| Guarantees, later | The newcomer | A guarantor service vouches for agents with no history, for a premium |
+
+Sellers pay for the same reason merchants pay pay-later providers: credit brings sales they would otherwise lose. Every IOU ends in an HSP payment, so OpenTab's volume is HSP volume.
+
 ## Roadmap
 
 1. **Mainnet.** Deploy the ledger on HSK Chain mainnet (chain ID 177) with a real day length (`DAY_LENGTH_SECONDS=86400`). The deployment script is the same one used for testnet. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
