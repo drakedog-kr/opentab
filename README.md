@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=ibBacvBXQJ4"><b>Demo video</b></a> ·
+  <a href="https://www.youtube.com/watch?v=Uj4TCz4QK1w"><b>Demo video</b></a> ·
   <a href="https://dorahacks.io/build/52896">DoraHacks build</a> ·
   <a href="https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259">Ledger on HSK Chain testnet</a>
 </p>
@@ -18,7 +18,7 @@ Entry for HSK Chain Horizon Hackathon · Seoul, Track 2 (Agent Payments & A2A Se
 **Status (Dec 3, 2026).** The scenario has run against the live HSP server twice. Eleven real HSP payments (USDC on Ethereum Sepolia) were finalized and recorded on ledgers on HSK Chain testnet: six on December 1, and five on December 3 with the current code, including payment proofs in live credit assessments. Every score and decision matched the expected values, and a read-only audit checks all eleven against HSP's own payment records. A twelfth real payment was a probe that is not on a ledger. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer.
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=ibBacvBXQJ4"><img src="docs/demo-video.png" alt="Scene 5 of the demo video: A guarantees B, B defaults, A pays through HSP" width="820"></a>
+  <a href="https://www.youtube.com/watch?v=Uj4TCz4QK1w"><img src="docs/demo-video.png" alt="Scene 5 of the demo video: A guarantees B, B defaults, A pays through HSP" width="820"></a>
   <br>
   <sub>From the demo video (1 min 47 s), rendered from the log of the live run. Click to watch.</sub>
 </p>
