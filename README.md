@@ -15,7 +15,7 @@ A shared credit ledger that lets AI agents trade on credit (pay later), and the 
 
 Entry for HSK Chain Horizon Hackathon · Seoul, Track 2 (Agent Payments & A2A Settlement).
 
-**Status (Dec 2, 2026).** The whole scenario has run end to end against the live HSP server. Six real HSP payments (USDC on Ethereum Sepolia) were finalized and recorded on the ledger on HSK Chain testnet, and every score and decision matched the expected values. A read-only audit checks all six against HSP's own payment records. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer.
+**Status (Dec 3, 2026).** The scenario has run against the live HSP server twice. Eleven real HSP payments (USDC on Ethereum Sepolia) were finalized and recorded on ledgers on HSK Chain testnet: six on December 1, and five on December 3 with the current code, including payment proofs in live credit assessments. Every score and decision matched the expected values, and a read-only audit checks all eleven against HSP's own payment records. A twelfth real payment was a probe that is not on a ledger. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=ibBacvBXQJ4"><img src="docs/demo-video.png" alt="Scene 5 of the demo video: A guarantees B, B defaults, A pays through HSP" width="820"></a>
@@ -104,9 +104,10 @@ One more scene is not part of the default run: in scene 6 a trusted creditor's w
 | Live HSP payment (sign, submit) | One probe payment succeeded (2026-12-01). The transaction was confirmed as finalized on Sepolia |
 | Confirming `payment-finalized` from HSP | Confirmed in the HSP gateway's payment record. Not possible through the MCP tool `query_payment` (querying a completed order returns 30001, querying an order past its expiry returns `payment timeout`; explained below) |
 | Seed + scenes 1–5, **HSK testnet** + **live HSP** | Ran (2026-12-01). All six real payments were finalized and recorded on the ledger. Every score and decision matched the expected values. The run stopped once in scene 1 and was resumed to the end (see "Payments in the demo scenario" below) |
-| HSP Agentic Payment guide (revision 2026-10-30) | Checked rule by rule on 2026-12-02 (see "Conformance with the HSP Agentic Payment guide"). The changes that check produced (status table, balance check before signing, pending notice, result report) are covered by tests against **mock HSP** and by a read-only balance read on Sepolia. They have **not** been run against live HSP: the six live payments were made on 2026-12-01 with the code as it was before these changes |
-| Payment proofs (a seller checks other creditors' payment records against HSP) | Added 2026-12-02. Covered by tests with **mock HSP**: unit tests, scene 6, and the scenes run as separate processes. Checked read-only against the **live** ledger: `npm run audit` verified all six live payments against the HSP gateway and none of the five fake seller records. It has not been part of a live credit assessment, because the live run predates it |
-| HSK testnet deployment | Two ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and the ledger for the live HSP run. The source of both is verified on the explorer (2026-12-02) |
+| Seed + scenes 1–4, **HSK testnet** + **live HSP**, second run | Ran (2026-12-03) on a new ledger with the current code, at half the price (`BASIC_PRICE_USDC=1`) because of the test USDC that was left. Five real payments were finalized and recorded. Every score and decision matched the expected values. The run stopped once on a mistyped approval and was resumed to the end (see "Second live run" below) |
+| HSP Agentic Payment guide (revision 2026-10-30) | Checked rule by rule on 2026-12-02 (see "Conformance with the HSP Agentic Payment guide"). The changes that check produced (status table, balance check before signing, pending notice, result report) are covered by tests against **mock HSP**, and they ran against live HSP in the second live run (2026-12-03): each order was read back with `get_order` (team name, `gas_fee_advanced`), the balance was read before each signature, one expired quote (30043) was prepared and signed again, and every record carries the result report. The pending notice and the `payment-timeout` and `payment-failed` statuses did not occur in that run, so they are covered by tests only |
+| Payment proofs (a seller checks other creditors' payment records against HSP) | Added 2026-12-02. Covered by tests with **mock HSP**: unit tests, scene 6, and the scenes run as separate processes. Checked read-only against the **live** ledger: `npm run audit` verified all six live payments against the HSP gateway and none of the five fake seller records. In the second live run (2026-12-03) it was part of live credit assessments: the sellers looked up the other seller's records at the HSP gateway before counting them, six record checks in four assessments, and every record was verified |
+| HSK testnet deployment | Three ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and one ledger for each live HSP run. The source of all three is verified on the explorer |
 | Mainnet deployment | Not deployed (only if selected for the demo; the script is ready) |
 
 ## What is live and what is mock
@@ -116,7 +117,7 @@ One more scene is not part of the default run: in scene 6 a trusted creditor's w
 | Ledger contract (records, scores, signature verification) | Real contract code, on a local anvil chain and on HSK testnet |
 | Seller assessment (approval, limit, term) | Real code (`agents/src/policy.ts`). The LLM is not involved |
 | IOU terms signature (EIP-712) | Real signatures, verified by the contract |
-| HSP payments | **Mock by default** (`HSP_MODE=mock`): `agents/src/hsp/mock.ts` imitates the 8 HSP tools, and no real payment or token transfer happens. **Live** with `HSP_MODE=live`: the 2026-12-01 run made six real payments through the HSP server (listed below) |
+| HSP payments | **Mock by default** (`HSP_MODE=mock`): `agents/src/hsp/mock.ts` imitates the 8 HSP tools, and no real payment or token transfer happens. **Live** with `HSP_MODE=live`: the two live runs (2026-12-01 and 2026-12-03) made eleven real payments through the HSP server (listed below) |
 | Passage of time (terms, grace periods) | On anvil, time is moved forward. On testnet, the run actually waits |
 | Negotiation sentence and explanation | Fixed sentence templates unless `ANTHROPIC_API_KEY` is set |
 
@@ -247,10 +248,11 @@ For mainnet, the same script is used with `--rpc-url hsk_mainnet` and `DAY_LENGT
 | Network | Address | Explorer |
 | --- | --- | --- |
 | HSK testnet (chain ID 133), rehearsal | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | [verified source](https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e?tab=contract) |
-| HSK testnet (chain ID 133), live HSP run | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259) · [verified source](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259?tab=contract) |
+| HSK testnet (chain ID 133), first live HSP run | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259) · [verified source](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259?tab=contract) |
+| HSK testnet (chain ID 133), second live HSP run | `0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f) · [verified source](https://testnet-explorer.hskchain.net/address/0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f?tab=contract) |
 | HSK mainnet (chain ID 177) | Not deployed | https://hsk.blockscout.com |
 
-The source of both testnet ledgers is verified on the explorer (compiler 0.8.28, optimizer on, 200 runs, EVM version paris). The explorer reports a partial match: the deployed code is identical, and only the metadata hash differs, because the comments in the source were translated to English after deployment.
+The source of all three testnet ledgers is verified on the explorer (compiler 0.8.28, optimizer on, 200 runs, EVM version paris). For the two deployed on December 1 the explorer reports a partial match: the deployed code is identical, and only the metadata hash differs, because the comments in the source were translated to English after deployment. The third, deployed on December 3 (transaction `0x8777e247680c01fb66e872bdeae4d8634955658227c2dd5cc8d4eb88256731a6`, block 36517947), is an exact match.
 
 The rehearsal ledger was deployed with a 60-second day (deployment transaction `0x7ac8dd58cedc649f71559360cd3b7b5e5a53280295fe268a43b7f142ee53edcc`, block 36464778).
 The six payment records on it are **mock HSP payments** (the `paymentRef` source strings are `hsp:mock:…`). The five fake seller records were posted on purpose in scene 2.
@@ -354,6 +356,29 @@ Finality of all six was confirmed through the fallback (`hsp-gateway+onchain`). 
 
 Values read directly from the ledger after the run: A has a seller-view score of 620 and an all-records score of 620; B has a seller-view score of 200 and an all-records score of 400; the outstanding balance of both is 0. IOU #1 is repaid and IOU #2 was paid by the guarantor. All six `paymentRef` values above are marked as used. These match the expected values in the specification.
 
+### Second live run (2026-12-03)
+
+The scenario was run a second time against the live HSP server, on a new ledger (`0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f`) and with the code as it stands after the changes of December 2. The buyers' wallets held about 5 and 2 test USDC, so the run used `BASIC_PRICE_USDC=1`, which halves every amount, and ended after scene 4: the guarantee in scene 5 would have needed a fifth payment from A. Each `paymentRef` is again `keccak256("hsp:live:<flow_id>")`.
+
+| Scene | Payment | flow_id | Payment transaction (Ethereum Sepolia) | Ledger record transaction (HSK testnet) |
+| --- | --- | --- | --- | --- |
+| Seed | A → Conservative, prepayment, 1 USDC | `fc55141b-d9ff-478e-85d5-bc31bf3335e0` | [`0x3897…b586`](https://sepolia.etherscan.io/tx/0x38971cb286b8051a57f427f7a8c58bb77fd24d21cbae424d68b9866c6142b586) | [`0x8174…d5f1`](https://testnet-explorer.hskchain.net/tx/0x8174b990c90a3ef31c33baa71904ae6e8705a8351fec0dcc5ed61e80b029d5f1) |
+| Seed | A → Conservative, prepayment, 1 USDC | `38c8f304-9c34-48ff-a051-4832bd87e814` | [`0xdd36…96c8`](https://sepolia.etherscan.io/tx/0xdd36bca199c97a0055a14ae73bfae6bd41cabf6935b67f512eaefdb4bfae96c8) | [`0xfbf7…0e6d`](https://testnet-explorer.hskchain.net/tx/0xfbf74c618fad290664b7c095714d6f41347abb0e8dda03a984e26508757e0e6d) |
+| Seed | A → Aggressive, prepayment, 1 USDC | `4f635c21-8ced-46fa-a671-1ba52388f65c` | [`0x07c4…3812`](https://sepolia.etherscan.io/tx/0x07c427e9d91e0197acd404c4c5d45447bcdb824e2b7286e1aa6a90b822053812) | [`0x1d49…280d`](https://testnet-explorer.hskchain.net/tx/0x1d4916f057fc589fa0ed1c2034eb42eab6c9779e76d50b62e625b42d7da4280d) |
+| 1 | B → Conservative, prepayment, 1 USDC | `b0636d8d-edd2-4a51-a8ea-69ae973211fd` | [`0x3b2f…d678`](https://sepolia.etherscan.io/tx/0x3b2f6827c04f02e44cfa00969926b1060fd3cf910f5a55a4f94a7f5a3c5fd678) | [`0x6ac5…ac61`](https://testnet-explorer.hskchain.net/tx/0x6ac55964121b3d00165965f76b4017b7e62857cdbe38d9a358b673d0f609ac61) |
+| 4 | A → Conservative, repayment, 1 USDC (IOU #1) | `bd0eaed0-e68c-4076-8434-eebd41744144` | [`0xfab7…7fde`](https://sepolia.etherscan.io/tx/0xfab7bb5b0a223c87e3daf1c99133309aefdcbea6ea4653153fedfac1161f7fde) | [`0x7766…d839`](https://testnet-explorer.hskchain.net/tx/0x7766ed802b5d36b2427292e4dc99af6de916c9f6ae4cdd3bdea69032e4b0d839) |
+
+What this run adds to the first one:
+
+- **The current code, live.** Each order was read back with `get_order` before signing (team name `OpenTab`, `gas_fee_advanced: false`), the payer's balance was read on Sepolia before each signature, and the `query_payment` answers carried `attribution_verified: true`.
+- **An expired quote.** One approval came six minutes after the payment was prepared. HSP answered with the expired-quote error (30043), and the buyer prepared the payment again and signed the new data (a total of 1.000301 instead of 1.000201 USDC), as the guide prescribes.
+- **Payment proofs in live assessments.** In scenes 2 to 4 a seller assessed a buyer with records written by the other seller four times, six record checks in all. Each record was looked up at the HSP gateway and verified before it counted. In scene 3 the Aggressive seller's limit of 3 USDC for A rests on two such records.
+- **A stop and a resume.** After two of the three seed payments had been submitted, an approval was answered with a mistyped character and the run stopped. It was resumed with `--recover`: the two submitted payments were recorded without being paid again, and the seed paid only the one that was missing. Since then a mistyped answer is asked again, and the seed reads from the ledger which prepayments are already there.
+
+Finality was confirmed through the fallback again (`hsp-gateway+onchain`): for all five payments `query_payment` reported up to `payment-safe` and then returned 30001.
+
+Values read directly from this ledger after the run: A has a seller-view score of 700 and an all-records score of 700; B has a seller-view score of 500 and an all-records score of 700, the difference being the five fake records; the outstanding balance of both is 0. IOU #1 was repaid on time. These match the expected values in the specification for the end of scene 4.
+
 ## Conformance with the HSP Agentic Payment guide
 
 The organizers' "HSP Agentic Payment — Setup and Execution Guide" (revision 2026-10-30; the Q&A confirms the Seoul event uses the same MCP server and guide) was checked rule by rule on 2026-12-02.
@@ -371,7 +396,7 @@ The organizers' "HSP Agentic Payment — Setup and Execution Guide" (revision 20
 | Show the recipient, the payer and `token_total_raw` and wait for explicit approval before signing, and again before submission | Two terminal prompts per payment. Auto-approval exists only in mock mode |
 | Before signing, the wallet must hold at least `token_total_raw` of the exact token | `payOrder` reads the balance on the payment chain and does not sign when it is short (`InsufficientBalance`) |
 | Take the network-fee treatment from the order's `gas_fee_advanced` | Read from `get_order` and shown at approval. If the order does not state it, it is shown as unavailable |
-| Quote expired or error 30043: prepare again and sign the new data | `payOrder` starts again from `prepare_payment` |
+| Quote expired or error 30043: prepare again and sign the new data | `payOrder` starts again from `prepare_payment`. This happened once in the second live run |
 | Uncertain submission: query the same payment; never create a duplicate order | `payOrder` hands the same `flow_id` on to be queried. A run that ended midway is resumed with `--recover` |
 | Query every 15 seconds with the same team name; report attribution only when `attribution_verified` is true | `waitFinalized`. `attribution_verified: false` stops the ledger record. When the field was not returned, attribution is logged as unavailable, never as verified |
 | `payment-submitted`, `payment-verified`, `payment-processing`, `payment-included`: keep querying | Same |
@@ -436,10 +461,12 @@ The Conservative seller's wallet, which the Aggressive seller trusts, records a 
 LEDGER_RPC_URL=https://testnet.hsk.xyz LEDGER_ADDRESS=0x60256489f1b4Ba51266E1D71F482BfA0Fb435259 npm run audit
 ```
 
-Result on the ledger of the live run (2026-12-02): 11 payment records, 6 verified against the live HSP gateway and 5 not verified.
+Result on the ledger of the first live run (2026-12-02): 11 payment records, 6 verified against the live HSP gateway and 5 not verified.
 
 - The six verified records are the six live payments listed above: for each, HSP reports `payment-finalized` with the same payer, recipient and amount as the ledger.
 - The five that are not verified are the records the fake seller wrote on purpose in scene 2. No HSP payment exists for them.
+
+Result on the ledger of the second live run (2026-12-03, `LEDGER_ADDRESS=0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f`): 10 payment records, 5 verified and 5 not verified, in the same way: the five live payments are verified, and the fake seller's five records are not.
 
 The receipts come from the run logs (`runs/*.jsonl`), so the audit needs the logs of the runs that made the payments.
 
