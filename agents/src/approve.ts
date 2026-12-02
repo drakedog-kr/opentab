@@ -23,8 +23,14 @@ export function makeApprover(hspMode: "live" | "mock"): ApproveFn {
     if (hspMode === "live") notifyHuman(title);
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      const ans = (await rl.question("    Approve? [y/N] ")).trim().toLowerCase();
-      return ans === "y" || ans === "yes";
+      for (;;) {
+        const ans = (await rl.question("    Approve? [y/N] ")).trim().toLowerCase();
+        if (ans === "y" || ans === "yes") return true;
+        if (ans === "" || ans === "n" || ans === "no") return false;
+        // A mistyped answer (for example with the keyboard in another input language) is asked again.
+        // It never approves, and it does not cancel a run that has payments in flight.
+        console.log(`    "${ans}" is neither y nor n. Please answer again.`);
+      }
     } finally {
       rl.close();
     }
