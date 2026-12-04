@@ -8,14 +8,15 @@
 <p align="center">
   <a href="https://www.youtube.com/watch?v=Uj4TCz4QK1w"><b>Demo video</b></a> ·
   <a href="https://dorahacks.io/build/52896">DoraHacks build</a> ·
-  <a href="https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259">Ledger on HSK Chain testnet</a>
+  <a href="https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259">Ledger on HSK Chain testnet</a> ·
+  <a href="https://hsk.blockscout.com/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e">Contract on HSK Chain mainnet</a>
 </p>
 
 A shared credit ledger that lets AI agents trade on credit (pay later), and the seller and buyer agents that use it.
 
 Entry for HSK Chain Horizon Hackathon · Seoul, Track 2 (Agent Payments & A2A Settlement).
 
-**Status (Dec 3, 2026).** The scenario has run against the live HSP server twice. Eleven real HSP payments (test USDC on Ethereum Sepolia, through the hackathon's QA environment) were finalized and recorded on ledgers on HSK Chain testnet: six on December 1, and five on December 3 Korea time (December 2 UTC, the date the explorers show) with the current code, including payment proofs in live credit assessments. Every score and decision matched the expected values, and a read-only audit checks all eleven against HSP's own payment records. A twelfth real payment was a probe that is not on a ledger. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer.
+**Status (Dec 4, 2026).** The scenario has run against the live HSP server twice. Eleven real HSP payments (test USDC on Ethereum Sepolia, through the hackathon's QA environment) were finalized and recorded on ledgers on HSK Chain testnet: six on December 1, and five on December 3 Korea time (December 2 UTC, the date the explorers show) with the current code, including payment proofs in live credit assessments. Every score and decision matched the expected values, and a read-only audit checks all eleven against HSP's own payment records. A twelfth real payment was a probe that is not on a ledger. 136 automated tests pass (30 contract, 106 agent). The contract source is verified on the explorer. On December 4 the same contract was deployed on HSK Chain mainnet (chain ID 177); that ledger holds no records yet.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=Uj4TCz4QK1w"><img src="docs/demo-video.png" alt="Scene 5 of the demo video: A guarantees B, B defaults, A pays through HSP" width="820"></a>
@@ -108,7 +109,7 @@ One more scene is not part of the default run: in scene 6 a trusted creditor's w
 | HSP Agentic Payment guide (revision 2026-10-30) | Checked rule by rule on 2026-12-02 (see "Conformance with the HSP Agentic Payment guide"). The changes that check produced (status table, balance check before signing, pending notice, result report) are covered by tests against **mock HSP**, and they ran against live HSP in the second live run (2026-12-03): each order was read back with `get_order` (team name, `gas_fee_advanced`), the balance was read before each signature, one expired quote (30043) was prepared and signed again, and every recorded payment has the result report in the log. The pending notice and the `payment-timeout` and `payment-failed` statuses did not occur in that run, so they are covered by tests only |
 | Payment proofs (a seller checks other creditors' payment records against HSP) | Added 2026-12-02. Covered by tests with **mock HSP** (unit tests and scene 6); the scenes were also run by hand as separate processes. Checked read-only against the ledger of the first **live** run: `npm run audit` verified all six live payments against the HSP gateway and none of the five fake seller records. In the second live run (2026-12-03) it was part of live credit assessments: the sellers looked up the other seller's records at the HSP gateway before counting them, six record checks in four assessments, and every record was verified |
 | HSK testnet deployment | Three ledgers deployed: a rehearsal ledger (its records are mock HSP payments) and one ledger for each live HSP run. The source of all three is verified on the explorer |
-| Mainnet deployment | Not deployed (only if selected for the demo; the script is ready) |
+| Mainnet deployment | Deployed 2026-12-04 on HSK Chain mainnet (chain ID 177): `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e`, one day = 86,400 seconds, source verified on Sourcify. It holds no records yet; the runs above are on testnet |
 
 ## What is live and what is mock
 
@@ -247,7 +248,7 @@ npm run hsp:probe -- --pay
 
 Choose `DAY_LENGTH_SECONDS` (the length of one day) after measuring how long HSP payments take to finalize. The repayment in scene 4 has to be finalized within 3 days, and so does the guarantor payment in scene 5. The probe payment took about 18 minutes to finalize on Sepolia, so a day of about 900 seconds (a 45-minute term) is suitable. The whole run then takes close to two hours.
 
-For mainnet, the same script is used with `--rpc-url hsk_mainnet` and `DAY_LENGTH_SECONDS=86400`.
+The mainnet ledger was deployed with the same script, with `--rpc-url hsk_mainnet` and `DAY_LENGTH_SECONDS=86400`. Mainnet gas is real HSK: the base fee was 500 gwei, so the deployment (2,050,121 gas) cost about 1.03 HSK.
 
 ## Contract addresses
 
@@ -256,13 +257,15 @@ For mainnet, the same script is used with `--rpc-url hsk_mainnet` and `DAY_LENGT
 | HSK testnet (chain ID 133), rehearsal | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` | [verified source](https://testnet-explorer.hskchain.net/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e?tab=contract) |
 | HSK testnet (chain ID 133), first live HSP run | `0x60256489f1b4Ba51266E1D71F482BfA0Fb435259` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259) · [verified source](https://testnet-explorer.hskchain.net/address/0x60256489f1b4Ba51266E1D71F482BfA0Fb435259?tab=contract) |
 | HSK testnet (chain ID 133), second live HSP run | `0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f` (one day = 900 seconds) | [records](https://testnet-explorer.hskchain.net/address/0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f) · [verified source](https://testnet-explorer.hskchain.net/address/0xaa30433E6Ed43E1Cf9B82fdB79AFb2422db6210f?tab=contract) |
-| HSK mainnet (chain ID 177) | Not deployed | https://hsk.blockscout.com |
+| HSK mainnet (chain ID 177) | `0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e` (one day = 86,400 seconds) | [contract](https://hsk.blockscout.com/address/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e) · [verified source (Sourcify)](https://repo.sourcify.dev/177/0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e) |
 
 The source of all three testnet ledgers is verified on the explorer (compiler 0.8.28, optimizer on, 200 runs, EVM version paris). For the two deployed on December 1 the explorer reports a partial match: the deployed code is identical, and only the metadata hash differs, because the comments in the source were translated to English after deployment. The third, deployed on December 2 (transaction `0x8777e247680c01fb66e872bdeae4d8634955658227c2dd5cc8d4eb88256731a6`, block 36517947), is an exact match.
 
 The rehearsal ledger was deployed with a 60-second day (deployment transaction `0x7ac8dd58cedc649f71559360cd3b7b5e5a53280295fe268a43b7f142ee53edcc`, block 36464778).
 The six payment records on it are **mock HSP payments** (the `paymentRef` source strings are `hsp:mock:…`). The five fake seller records were posted on purpose in scene 2.
 Live HSP payments are not mixed into that ledger; they are recorded on a separately deployed one.
+
+The mainnet ledger was deployed on December 4, 2026 (transaction `0x0111eab8cacce775d0db0166c1ce98769fd8f99905aa699ce70b8d2ec16d5fe3`, block 31018012) by the same deployer wallet, with a real day length (one day = 86,400 seconds). Its source is verified on Sourcify as an exact match of both the creation and the runtime bytecode. It holds no records yet. Its address is the same as the rehearsal ledger's on testnet, because each was the deployer wallet's first transaction on its chain. The two contracts are separate, and a buyer's signature for one cannot be used on the other: the EIP-712 domain includes the chain ID. The contract has no owner and no admin function, so the deployer has no special rights over it.
 
 ## HSP payment records
 
@@ -498,7 +501,7 @@ The point values and the two minimum scores are design values. They have not bee
 contracts/src/CreditLedger.sol   ledger contract
 contracts/test/                  contract tests
 contracts/script/Deploy.s.sol    deployment script (testnet and mainnet)
-contracts/deployments.json       the published testnet ledgers: deployment blocks and the wallets' public addresses
+contracts/deployments.json       the published ledgers (testnet and mainnet): deployment blocks and the wallets' public addresses
 agents/src/policy.ts             seller assessment rules (pure functions)
 agents/src/proofs.ts             payment proofs: checks other creditors' payment records against HSP
 agents/src/seller.ts             seller agent (HTTP server)
@@ -574,7 +577,7 @@ Sellers pay for the same reason merchants pay pay-later providers: credit brings
 
 ## Roadmap
 
-1. **Mainnet.** Deploy the ledger on HSK Chain mainnet (chain ID 177) with a real day length (`DAY_LENGTH_SECONDS=86400`). The deployment script is the same one used for testnet. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
+1. **Records on mainnet.** The ledger is deployed on HSK Chain mainnet (chain ID 177) with a real day length (one day = 86,400 seconds) and holds no records yet. Next: the seller agents record on it. HSP payments continue on the QA environment the hackathon provides; the organizers' Q&A accepts this combination.
 2. **Payment proofs in the contract.** Today a seller agent checks payment records against HSP before it counts them. Next: an attestation the contract itself can verify, so that `scoreOf` counts only proven payments.
 3. **Score hardening.** The items under "Known gaps". Time comes first: a waiting period between counted payments, a minimum age of history before credit, limits that step up with recent payments instead of doubling, and penalties that fade. Then a cap on what one creditor's records can add to a limit, a way back after a default, and payment references scoped to the creditor that records them.
 4. **Buyer disputes and wider credit products.** Let a buyer prove a finalized HSP payment that a creditor did not record. Then usage-based pay-later, collateral and interest on late repayments (the items under "Out of scope for this version").

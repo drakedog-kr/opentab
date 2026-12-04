@@ -12,5 +12,17 @@
       "B": "0xF7381CE446A762934102eC5440078F1a0F96a2E5",
       "fake": "0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33"
     }
+  },
+  "177": {
+    "ledgers": {
+      "0x93CA7cDA2DEf7F47754d8aC8138e5Df0894cc68e": 31018012
+    },
+    "wallets": {
+      "conservative": "0x4cBd19f9D7bF3eB5Fa8501C9CaEa7C121b84Acdb",
+      "aggressive": "0xd0E2EE4e14f3b3E856Ad02fb646DFa992d9461c6",
+      "A": "0xb6c2dc210814F0e5c0dff27bbd567b1ec9003c91",
+      "B": "0xF7381CE446A762934102eC5440078F1a0F96a2E5",
+      "fake": "0xc4019A0aD204834eBa90Bfcfb20bb40552Ee2C33"
+    }
   }
 }
